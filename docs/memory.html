@@ -1,0 +1,150 @@
+<h1>Memory System</h1>
+<p class="subtitle">SQLite + FTS5 + sqlite-vec — small context, good memory</p>
+
+<h2>Database Schema (v28)</h2>
+<p>The core tables below are the memory foundation. Later migrations add more tables —
+<code>conversation_summaries</code>, <code>skills</code>/<code>vec_skills</code>, <code>topics</code>,
+<code>users</code>, <code>auth_events</code>, <code>user_profiles</code>, <code>schedules</code>,
+<code>calendar_events</code>/<code>calendar_reminders</code>, and the
+<code>email_calendar_extractions</code> dedup ledger. See <code>src/memory/schema.rs</code> and
+<code>FEATURES.md</code> for the full set.</p>
+
+<h3>messages <span class="phase-tag p1">Phase 1</span></h3>
+<p>Append-only raw conversation log. Never modified or deleted.</p>
+<pre><code>CREATE TABLE messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id  TEXT NOT NULL,      -- Matrix room ID
+    sender      TEXT NOT NULL,      -- User ID or "assistant"
+    role        TEXT NOT NULL,      -- "user" / "assistant"
+    content     TEXT NOT NULL,
+    created_at  TEXT NOT NULL       -- ISO 8601 UTC
+);</code></pre>
+
+<h3>memories <span class="phase-tag p1">Phase 1</span> <span class="phase-tag p2">Phase 2</span></h3>
+<p>Extracted facts. Mutable — updated on dedup, archived on decay/merge.</p>
+<pre><code>CREATE TABLE memories (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id    TEXT,              -- Matrix room ID
+    user_id       TEXT,              -- Matrix user ID (NULL for room/global scope)
+    content       TEXT NOT NULL,     -- The fact itself
+    category      TEXT NOT NULL,     -- fact | preference | event | episode | general
+    importance    REAL NOT NULL,     -- 0.0-1.0 (identity=1.0, trivial=0.2)
+    strength      REAL NOT NULL,     -- Ebbinghaus decay (starts at 1.0)
+    access_count  INTEGER NOT NULL,  -- bumped on retrieval
+    last_accessed TEXT,              -- reset on retrieval (decay clock)
+    source_ids    TEXT,              -- JSON array of merged memory IDs
+    archived_at   TEXT,              -- soft-delete timestamp
+    scope         TEXT NOT NULL,     -- personal | room | global
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);</code></pre>
+
+<h3>Memory Scopes</h3>
+<div class="card">
+    <table>
+        <tr><th>Scope</th><th>user_id</th><th>Visible to</th><th>Example</th></tr>
+        <tr><td><code>personal</code></td><td>Set</td><td>Only that user</td><td>"Oz prefers dark mode"</td></tr>
+        <tr><td><code>room</code></td><td>NULL</td><td>Everyone in the room</td><td>"Team meeting is every Thursday"</td></tr>
+        <tr><td><code>global</code></td><td>NULL</td><td>Everyone everywhere</td><td>"SearXNG runs on .46:8080"</td></tr>
+    </table>
+    <p>The extraction LLM classifies each fact's scope based on whether it's about a specific person,
+    shared group knowledge, or infrastructure/technical facts.</p>
+</div>
+
+<h3>vec_memories <span class="phase-tag p3">Phase 3</span></h3>
+<p>sqlite-vec virtual table. 768-dimensional embeddings from nomic-embed-text.</p>
+<pre><code>CREATE VIRTUAL TABLE vec_memories USING vec0(
+    memory_id INTEGER PRIMARY KEY,  -- links to memories.id
+    embedding float[768]
+);</code></pre>
+
+<h3>maintenance_state <span class="phase-tag p2">Phase 2</span></h3>
+<p>Per-channel progress tracking for the maintenance worker.</p>
+<pre><code>CREATE TABLE maintenance_state (
+    channel_id                TEXT PRIMARY KEY,
+    last_episode_message_id   INTEGER NOT NULL DEFAULT 0,
+    last_consolidation        TEXT,
+    last_decay                TEXT,
+    last_dream                TEXT       -- reflective "dream" pass watermark (v24)
+);</code></pre>
+
+<h3>memory_links <span class="phase-tag p4">Phase 4</span></h3>
+<p>Relationship graph between memories. Directed edges queried both ways.</p>
+<pre><code>CREATE TABLE memory_links (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id  INTEGER NOT NULL,   -- references memories.id
+    target_id  INTEGER NOT NULL,   -- references memories.id
+    link_type  TEXT NOT NULL,      -- co_extracted | consolidated | semantic
+    strength   REAL NOT NULL,      -- 1.0 for structural, cosine sim for semantic
+    created_at TEXT NOT NULL,
+    UNIQUE(source_id, target_id, link_type)
+);</code></pre>
+
+<h3>FTS5 Virtual Tables <span class="phase-tag p1">Phase 1</span></h3>
+<p><code>messages_fts</code> and <code>memories_fts</code> — kept in sync via INSERT/DELETE/UPDATE triggers.
+Enables full-text search with BM25 ranking.</p>
+
+<h2>Extraction Worker</h2>
+<div class="card">
+    <p>Background tokio task with a 64-slot mpsc channel. After each conversation exchange:</p>
+    <p>1. Identify the sender's display name from their Matrix user ID<br>
+    2. Fetch related existing memories via FTS5 (scoped to this user)<br>
+    3. LLM prompt: "extract facts about <em>{username}</em> from this exchange" (with existing memories for dedup context)<br>
+    4. Parse JSON array of <code>{content, category, importance, scope}</code><br>
+    5. For each fact: Jaccard similarity check (threshold 0.35) against FTS5 candidates<br>
+    6. If similar match: UPDATE existing memory. If new: INSERT with user_id and scope.<br>
+    7. Generate embedding via Ollama and store in vec_memories</p>
+    <p>Facts are attributed by name ("Oz prefers..." not "the user prefers...").
+    Personal facts are tagged with the user's Matrix ID; room/global facts have no user_id.
+    If the channel is full, extraction is silently dropped. The user never waits.</p>
+    <p>8. When multiple facts are extracted from the same exchange, they are linked with
+    <code>co_extracted</code> edges in the memory graph.</p>
+</div>
+
+<h2>Ebbinghaus Decay</h2>
+<div class="card">
+    <p>Runs once per 24 hours during the maintenance cycle.</p>
+    <div class="formula">new_strength = strength &times; 2<sup>(-days_since_last_access / half_life)</sup></div>
+    <p>Default half-life: <strong>14 days</strong>. A memory accessed yesterday barely decays.
+    A memory untouched for 2 weeks drops to 50% strength. Below 10% &rarr; archived.</p>
+    <p>The <code>touch_memories()</code> call during retrieval resets <code>last_accessed</code>,
+    implementing natural spaced repetition: frequently recalled memories stay strong.</p>
+</div>
+
+<h2>Episodic Summaries</h2>
+<div class="card">
+    <p>Every 30 minutes, the maintenance worker scans each channel for unsummarized messages.</p>
+    <p>If 6+ messages exist since the last episode watermark, they're grouped by 60-minute time windows.
+    Each window of 4+ messages gets LLM-summarized into a 1-2 sentence "episode" memory.</p>
+    <p>Episodes reduce noise — instead of 20 individual facts from a long conversation, you get
+    "Discussed GPU server setup: decided on 4x RTX 3090 config for Odin, tested with Gemma 4."</p>
+</div>
+
+<h2>Fact Consolidation</h2>
+<div class="card">
+    <p>Every 30 minutes, the maintenance worker finds clusters of similar memories
+    using Jaccard word-overlap similarity (threshold 0.35).</p>
+    <p>Each cluster of 2+ similar memories gets LLM-merged into a single, comprehensive memory.
+    The originals are soft-deleted (archived_at set), and the merged result tracks provenance
+    via <code>source_ids</code> JSON array.</p>
+    <p>Example: "Oz has 4 RTX 3090s" + "Odin is the GPU server with 4x 3090" &rarr; single merged memory.</p>
+    <p>Merged memories get <code>consolidated</code> links back to each archived source, supplementing
+    the <code>source_ids</code> JSON with graph-queryable edges.</p>
+</div>
+
+<h2>Memory Linking</h2>
+<div class="card">
+    <p>Memories form a relationship graph. Three link types are created automatically:</p>
+    <table>
+        <tr><th>Type</th><th>Created when</th><th>Strength</th></tr>
+        <tr><td><code>co_extracted</code></td><td>Multiple facts extracted from the same exchange</td><td>1.0</td></tr>
+        <tr><td><code>consolidated</code></td><td>Memories merged during consolidation</td><td>1.0</td></tr>
+        <tr><td><code>semantic</code></td><td>Embedding cosine similarity &gt; 0.85 (discovered during maintenance)</td><td>Cosine similarity score</td></tr>
+    </table>
+    <p>Links are directed in storage but queried bidirectionally. Duplicate edges are prevented
+    by a <code>UNIQUE(source_id, target_id, link_type)</code> constraint.</p>
+    <p>During retrieval, after hybrid search returns primary memories, the graph is walked 1-hop
+    to pull in up to 3 additional linked memories — enriching context even when the linked facts
+    don't match the query directly.</p>
+    <p>Links referencing archived memories are cleaned up automatically at the end of each maintenance cycle.</p>
+</div>

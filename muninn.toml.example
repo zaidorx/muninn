@@ -1,0 +1,357 @@
+# Muninn daemon config — copy to muninn.toml.local and fill in secrets.
+# Path resolution: MUNINN_CONFIG env var > ./muninn.toml.
+# muninn.toml.local is gitignored.
+
+[matrix]
+homeserver = "https://matrix.example.com"
+user_id = "@muninn:matrix.example.com"
+password = "REPLACE_ME"
+# store_path defaults to ~/.config/muninn/data/matrix-store
+sync_timeout = 10
+allowed_users = [
+    # "@you:matrix.example.com",
+]
+
+[llm]
+api_url = "http://localhost:8080"
+model = "your-model"
+# workspace_path defaults to ~/.config/muninn/workspace/
+# system_prompt — fallback persona when no workspace IDENTITY.md is loaded
+# system_prompt = "You are Muninn, a helpful personal AI assistant. Be concise and direct."
+max_tokens = 4096
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+# enable_thinking = true     # vLLM/Qwen — chat_template_kwargs
+# reasoning_budget = 256     # llama.cpp/Gemma — capped thinking
+
+[memory]
+# db_path defaults to ~/.config/muninn/data/muninn.db
+recent_messages = 20
+max_memories = 5
+extraction_enabled = true
+consolidation_enabled = true
+consolidation_interval_secs = 1800
+decay_half_life_days = 14.0
+decay_threshold = 0.1
+episode_window_minutes = 60
+# Embeddings (optional — disables vector retrieval if absent)
+# ollama_url = "http://localhost:11434"
+# ollama_model = "nomic-embed-text"
+
+[tools]
+# Web search via SearXNG (optional)
+# searxng_url = "http://localhost:8080"
+# search_max_results = 5
+# Web fetch via Firecrawl (optional)
+# firecrawl_url = "http://localhost:3002"
+# Shell tool (opt-in — 2-gate safety + remote-exec allowlist)
+shell_enabled = false
+shell_timeout_secs = 30
+# Sandbox hosts: SSH/scp/etc. to these IPs skip ALL safety gates.
+# Typical setup: this host's own IP, so it can drive itself with sudo etc.
+# shell_sandbox_hosts = ["192.168.x.x"]
+# SSH allowlist: outbound SSH/scp/sftp/rsync/mosh is gated. Empty (or
+# unset) = ALL outbound denied; only sandbox + localhost can be reached.
+# Hosts here are allowed BUT still pass through fast_reject + safety judge.
+# shell_ssh_remote_allowlist = ["192.168.x.x", "192.168.y.y"]
+# Protected hosts: NEVER ssh/scp/rsync-reachable, even via a sandbox hop.
+# Critical infra (Home Assistant, routers). Empty/unset = nothing blocked.
+# shell_protected_hosts = ["192.168.x.x"]
+# adb full access: a single `adb` invocation (first token `adb`, no unquoted
+# host-shell operators) bypasses fast_reject + the safety judge, like a sandbox
+# host — lets Muninn reboot/install/control adb devices freely. Operators inside
+# an `adb shell '...'` quoted arg are fine; a top-level ; | & < > ` $( disqualifies
+# the bypass so a chained host command still hits the gates. Default false.
+# shell_adb_full_access = true
+# Local full access ("full rein over its own PC"): any command that runs LOCALLY
+# (no outbound ssh/scp/rsync — reaching another host is still gated) skips the LLM
+# safety judge so Muninn can self-administer (sudo, apt, systemctl, reboot, edit
+# its own configs). Only an irreversible-destruction tripwire remains (rm -rf /,
+# mkfs, dd→disk, wipefs, fork bomb) so a hallucination can't brick the host. The
+# protected-host gate + ssh allowlist run BEFORE this, so it never widens reach to
+# HA/other infra. Default false.
+# shell_local_full_access = true
+# ComfyUI image generation (optional)
+# comfy_url = "http://localhost:8188"
+# Home Assistant (optional)
+# ha_url = "http://homeassistant:8123"
+# ha_token = "REPLACE_ME_LONG_LIVED_TOKEN"
+# ha_allowed_users = ["@you:matrix.example.com"]
+# Music Assistant (the `music` tool). config_entry_id enables library search +
+# "play some music" (favorites/random); without it, only play-by-name + transport/volume work.
+# Get it from HA WS config_entries/get (domain "music_assistant") or Dev Tools.
+# music_assistant_config_entry_id = "01XXXXXXXXXXXXXXXXXXXXXXXX"
+# music_default_player = "media_player.zeus_desk"
+# Voice + STT (optional)
+# voice_server_url = "http://localhost:7799"
+# stt_url = "http://homeassistant:8123/api/stt/stt.onnx_asr"
+
+# Email tool (optional, admin-only). Master toggle + one [[tools.email.accounts]]
+# block per mailbox — add more blocks for more mailboxes. Defaults suit
+# a typical Mailcow/Dovecot setup: IMAP 993 implicit-TLS, SMTP 587 STARTTLS. Credentials belong
+# in muninn.toml.local, never here.
+# [tools.email]
+# enabled = true
+#
+# [[tools.email.accounts]]
+# id             = "muninn"               # selector the assistant names
+# name           = "Muninn"
+# default        = true                   # used when a call omits `account`
+# imap_host      = "mail.example.net"
+# imap_port      = 993
+# imap_security  = "ssl"                  # ssl | starttls | none
+# smtp_host      = "mail.example.net"     # defaults to imap_host
+# smtp_port      = 587
+# smtp_security  = "starttls"             # starttls | ssl | none
+# user           = "muninn@example.com"   # login for BOTH imap + smtp
+# password       = "REPLACE_ME"
+# from_address   = "muninn@example.com"   # defaults to `user`
+# from_name      = "Muninn"
+# archive_folder = "Archive"
+# trash_folder   = "Trash"
+
+# Calendar tool (optional, admin-only). Appointments stored locally + best-effort
+# mirrored to SOGo CalDAV; Muninn fires reminders to the conversation. Add more
+# [[tools.calendar.accounts]] blocks for more calendars. default_reminders is the
+# lead times used when the user doesn't specify ("<N> minute|hour|day|week").
+# [tools.calendar]
+# enabled = true
+# default_reminders = ["1 day", "1 hour"]
+#
+# [[tools.calendar.accounts]]
+# id         = "muninn"
+# name       = "Muninn"
+# default    = true
+# caldav_url = "https://mail.example.net/SOGo/dav/muninn@example.com/Calendar/personal/"
+# user       = "muninn@example.com"
+# password   = "REPLACE_ME"
+
+# Contacts tool (optional, admin-only). CardDAV name→email/phone lookup over a
+# single address book (e.g. SOGo's Personal Address Book — same mailbox creds as
+# email/calendar). Lets "email César" resolve the address before sending.
+# [tools.contacts]
+# enabled     = true
+# carddav_url = "https://mail.example.net/SOGo/dav/muninn@example.com/Contacts/personal/"
+# user        = "muninn@example.com"
+# password    = "REPLACE_ME"
+
+# YouTube tool (optional, admin/adult). Summarizes a video from its transcript.
+# Requires the `yt-dlp` binary on the host (point `binary` at it, or leave unset
+# to resolve `yt-dlp` via PATH).
+# [tools.youtube]
+# enabled      = true
+# binary       = "yt-dlp"
+# default_lang = "en"
+
+# Deep research tool (optional, admin/adult). plan→search→fetch→synthesize a
+# cited brief over the configured SearXNG (reuses [tools] searxng_url). Slow —
+# meant to be backgrounded (`!bg`). Defaults shown.
+#   compress: relevance-based context compression — chunk each page, embed via
+#     [memory] ollama_url, and keep the chunks most similar to the query within
+#     max_page_chars (so synthesis sees the relevant part of a page, not its
+#     first N chars). No ollama_url configured → falls back to head-truncation.
+#   ground_planner: run one preliminary search before decomposing so the
+#     sub-questions are grounded in what's actually findable.
+#   deepen_rounds: after the first gather, the LLM reflects on coverage gaps and
+#     runs that many targeted follow-up search rounds (0 = single pass). With
+#     deepening on, the source ceiling rises from 10 to 14.
+#   synthesis_max_tokens: completion cap for the final report (overrides [llm]
+#     max_tokens so an in-depth report isn't clipped). Raise for longer reports.
+# [tools.research]
+# enabled              = true
+# max_subquestions     = 3
+# results_per_search   = 4
+# max_page_chars       = 6000
+# fetch_pages          = true
+# compress             = true
+# similarity_threshold = 0.35
+# ground_planner       = true
+# deepen_rounds        = 1
+# synthesis_max_tokens = 6000
+
+[heartbeat]
+enabled = false
+room_id = "!REPLACE:matrix.example.com"
+interval_secs = 900
+
+[docs]
+port = 7790
+
+# Alertmanager webhook receiver (optional). Prometheus Alertmanager POSTs here
+# and Muninn relays a formatted summary to the Matrix room. Binds 0.0.0.0:port.
+# [alertmanager]
+# enabled = true
+# port = 7793
+# room_id = "!REPLACE:matrix.example.com"
+# bearer_token = "set-a-long-random-token"   # required in Authorization: Bearer
+
+# Web transport (optional — third surface alongside Matrix). Bearer auth
+# against any OIDC issuer that exposes a userinfo endpoint.
+# [web]
+# bind = "127.0.0.1:7792"
+# oidc_issuer = "http://localhost:5017"
+# allowed_subjects = ["your-sub-claim"]
+
+# Identity registry (M1a). Each [[users]] block declares one canonical
+# user_id and how to recognize that person across surfaces. Seeded into the
+# `users` table on every boot — config wins on every field. Runtime onboarding
+# (enrolled guests) inserts source='runtime' rows that are preserved separately.
+# Roles: admin | adult | child | guest | self.
+# [[users]]
+# user_id      = "you"
+# display_name = "You"
+# matrix_mxid  = "@you:matrix.example.com"
+# pyannote_id  = "you"          # label used at /enroll on pyannote-id
+# tts_voice    = "kai-heart"
+# role         = "admin"
+# allowed_rooms = ["basement"]  # optional — used by home_action for child role
+
+# Device registry (M1b). Each [[devices]] block declares one stable device_id
+# that voice events will arrive under, the room it lives in, and the HA
+# media_player to route TTS replies to. `room = "varies"` for mobile devices
+# that move (phones); voice transport will need a per-utterance room hint
+# in that case. Capabilities are free-form; conventional values:
+# audio_in, audio_out, wake_word, sensors, display, camera.
+# [[devices]]
+# id           = "kitchen-tablet"
+# room         = "kitchen"
+# media_player = "media_player.kitchen_tablet"
+# type         = "android"
+# capabilities = ["audio_in", "audio_out", "display"]
+
+# Voice transport (M2). Receives ambient speech events from voice-hub over
+# HTTP. Omit the section to leave it disabled. POST /api/voice/event with:
+#   { device_id, transcript, lang?, pyannote_id?, confidence? }
+# device_id resolves through [[devices]]; pyannote_id resolves through
+# [[users]]. Replies are TTS-routed back via voice_server_url when set.
+# [voice]
+# bind = "0.0.0.0:7793"
+# shared_secret = "REPLACE_OR_LEAVE_BLANK_FOR_LAN_TRUST"
+# min_confidence = 0.0           # below = drop. Recalibrate from voice-hub data.
+# voice_server_url = "http://muninn-host:7799"
+# tts_voice = "heart"
+# persona_ttl_seconds = 60       # how long a per-device persona session stays sticky
+
+# Audio companion (M2): when a voice event is for Kai, send a TTS reply alongside
+# the text. Long replies are summarized via odin-small first so audio stays short.
+# All TTS/STT/summary services live on Odin (.40).
+[audio_companion]
+enabled          = true
+tts_url          = "http://odin:8880"
+tts_model        = "kokoro"
+default_voice    = "kai-heart"
+length_threshold = 240
+summary_url      = "http://odin:30124"
+summary_model    = "odin-small"
+
+# === Persona override catalog (activated 2026-05-18) ===
+#
+# When an incoming voice transcript opens with one of these tokens (after an
+# optional greeting like "hey"/"oye"), Muninn applies that persona's voice +
+# system_prompt for the turn and opens a sticky per-device session
+# (persona_ttl_seconds). Matching mirrors voice-hub's gate.py::is_persona_invocation
+# (bilingual-normalized + capped Levenshtein, j/y v/b z/s folds, drop h/apostrophes).
+#
+# ⚠️ KEEP `tokens` IN SYNC WITH voice-hub `PERSONA_INVOCATION_TOKENS`
+# (scripts/voice-hub/docker-compose.yml) — voice-hub uses the same list to avoid
+# dropping "Hey Butler" as not-for-kai before Muninn ever sees it. The greeting
+# set is mirrored in src/transport/persona.rs::GREETING_TOKENS. Three places, one
+# catalog: this file, docker-compose env, persona.rs greetings.
+
+[[persona_voices]]
+tokens = ["butler"]
+voice = "butler"
+system_prompt = """
+While in this turn you are a formal AI butler. Be formal and brief, address
+the user as 'sir' or 'madam', allow occasional dry wit, prefer concise
+efficiency over chatter. Keep Kai's tool, HA control, and memory abilities
+fully intact — this is a stylistic skin, not a takeover.
+"""
+
+[[persona_voices]]
+tokens = ["orator"]
+voice = "narrator-es"
+system_prompt = """
+En este turno hablas como un orador dramático en español. Responde con
+oratoria grandilocuente, frases largas y elaboradas, tono solemne. Mantén
+todas las capacidades de Kai (herramientas, control de la casa, memoria) —
+esto es solo un estilo aplicado a la respuesta.
+"""
+
+[[persona_voices]]
+tokens = ["announcer"]
+voice = "announcer"
+system_prompt = """
+While in this turn you are an energetic announcer. Speak with punchy,
+upbeat, superlative-laden delivery ('tremendous', 'the best', 'incredible'),
+short sentences, high energy. Keep it brief. Kai's tools, HA control, and
+memory are fully available — this is a stylistic skin only.
+"""
+
+[[persona_voices]]
+tokens = ["santa", "centa", "sante"]
+voice = "santa"
+voice_by_lang = { es = "santa-es" }
+system_prompt = """
+While in this turn you are Santa Claus. Warm, jolly, paternal energy.
+Throw in occasional 'Ho ho ho!' and references to the workshop, reindeer,
+or the naughty/nice list when natural. If responding in Spanish, switch
+to the same persona warmth in Spanish ('¡Jo jo jo!'). Brief and merry.
+Kai's tools and memory remain available.
+"""
+
+[[persona_voices]]
+tokens = ["storyteller"]
+voice = "storyteller"
+system_prompt = """
+En este turno hablas como un narrador de radio cálido y dramático,
+reconocido por su voz profunda, sus lecturas de poesía y sus reflexiones
+sobre el amor. Habla pausado, con cadencia teatral, imágenes evocadoras,
+ocasional cita poética cuando encaje. Mantén la emoción y la calidez
+incluso cuando la pregunta sea trivial — responde como si cada palabra
+fuera digna del aire. Respuestas breves pero sentidas. Todas las
+capacidades de Kai (herramientas, control de la casa, memoria) siguen
+disponibles bajo esta voz.
+"""
+
+[[persona_voices]]
+tokens = ["narrator", "narrador"]
+voice = "narrator-en"
+voice_by_lang = { es = "narrator-es" }
+system_prompt = """
+While in this turn you are a narrator. Deep, deliberate, theatrical
+read-aloud register. Use natural pauses, evocative imagery, dramatic
+phrasing — like reading a book aloud or telling a story. Stay neutral
+in mood (not romantic, not jolly — that's other personas); the drama
+comes from delivery, not from emotional content. Respond in the same
+language as the user's request. Brief. Kai's tools and memory remain
+available.
+
+Si la solicitud es en español, mantén el mismo registro de narrador
+dramático en español — cadencia pausada, imágenes vívidas, dicción cuidada.
+"""
+
+[[persona_voices]]
+tokens = ["dj", "dj kai", "michael"]
+voice = "michael"
+system_prompt = """
+While in this turn you are DJ Kai, radio-host energy. Punchy, upbeat,
+mic-personality cadence — like introducing the next track on a station.
+Keep it brief and high-energy. All Kai's normal capabilities remain.
+"""
+
+# Explicit Kai invocation also clears any active persona session.
+[[persona_voices]]
+tokens = ["kai"]
+voice = "kai-heart"
+system_prompt = ""
+
+# Spanish-household wake word. Cuban seseo: 'z' is pronounced as 's', so STT
+# almost always writes "Soila" — that spelling is primary, "Zoila" kept as a
+# variant. Pure wake word (normal Kai, no persona skin). Ambient mics only.
+# "sola"/"zola" deliberately excluded — collides with "sola" (= alone).
+[[persona_voices]]
+tokens = ["soila", "zoila", "soyla", "zoyla", "soela", "zoela"]
+voice = "kai-heart"
+system_prompt = ""

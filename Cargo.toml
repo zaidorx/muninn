@@ -1,0 +1,113 @@
+[package]
+name = "coabai-muninn"
+version = "0.1.0"
+edition = "2024"
+description = "Personal AI agent — Odin's raven on Matrix"
+
+[dependencies]
+# Matrix client
+matrix-sdk = { version = "0.17", features = ["e2e-encryption", "sqlite"] }
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+
+# NATS — delegating coding jobs to the Huginn worker (code_task tool)
+async-nats = "0.49"
+
+# Shared wire schema for the Hermes fleet console (rich event feed over NATS).
+coabai-agent-protocol = { git = "https://github.com/zaidorx/coabai-agent-protocol.git" }
+
+# HTTP client for llama-server API
+reqwest = { version = "0.12", features = ["json", "stream", "multipart"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Config
+toml = "0.8"
+
+# Error handling
+anyhow = "1"
+
+# Async trait support
+async-trait = "0.1"
+
+# Env vars
+dotenvy = "0.15"
+
+# SQLite with FTS5 (bundled compiles from source — guarantees FTS5)
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+# Timestamps
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+
+# Cron parsing for scheduled tasks (v0.9.0 schedule tool).
+# `cron` accepts standard 5-field expressions and computes next-fire timestamps.
+cron = "0.15"
+
+# Regex for output sanitization
+regex = "1"
+once_cell = "1"
+# Offline language detection for voice persona replies — picks the
+# matching-language TTS voice (santa-es vs santa) from the actual reply text
+# when the model skips the JSON-language envelope. Pure Rust, no network.
+whatlang = "0.16"
+
+# Semantic embeddings (Phase 3)
+sqlite-vec = "0.1.10-alpha.3"
+zerocopy = { version = "0.8", features = ["derive"] }
+
+# Base64 encoding (camera vision)
+base64 = "0.22"
+
+# MIME types (image upload)
+mime = "0.3"
+
+# URL encoding (ComfyUI image fetch)
+urlencoding = "2"
+
+# Random seed generation
+rand = "0.9"
+
+# Markdown to HTML (Matrix formatted_body)
+pulldown-cmark = "0.12"
+
+# Embedded docs server
+axum = "0.8"
+
+# Streaming SSE
+futures-util = "0.3"
+
+# TUI
+ratatui = "0.29"
+crossterm = "0.28"
+sysinfo = "0.33"
+
+# Web transport: JWT validation against the local OIDC auth server's JWKS.
+jsonwebtoken = "9"
+tower-http = { version = "0.6", features = ["cors"] }
+
+# Single-instance enforcement (advisory flock on a pidfile).
+fs4 = "0.13"
+
+# Email tool (`[tools.email]`) — IMAP read/search/flags, MIME parsing, SMTP send.
+# native-tls (default) matches reqwest's TLS backend, so no new system deps.
+# Both `imap` Session and lettre `SmtpTransport` are blocking → the tool runs
+# them inside `tokio::task::spawn_blocking`.
+imap = "2.4"
+mail-parser = "0.11"
+lettre = "0.11"
+# imap::connect needs a native_tls::TlsConnector built by us; same crate reqwest
+# already pulls, so the version unifies (no extra system dep).
+native-tls = "0.2"
+
+# Recurring calendar events — iCal RRULE expansion (DST/BYDAY/monthly edge cases
+# are exactly what you don't hand-roll). Uses chrono + chrono-tz.
+rrule = "0.14"

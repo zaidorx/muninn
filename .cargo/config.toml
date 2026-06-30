@@ -1,0 +1,9 @@
+# sqlite-vec 0.1.10-alpha.3 ships with missing include files for diskann and rescore.
+# Disable these features at compile time.
+[env]
+CFLAGS = "-DSQLITE_VEC_ENABLE_DISKANN=0 -DSQLITE_VEC_ENABLE_RESCORE=0"
+
+# coabai-agent-protocol is a private repo on git.example.com; libgit2 can't read
+# the stored oauth2 credential, but the git CLI can.
+[net]
+git-fetch-with-cli = true

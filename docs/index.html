@@ -1,0 +1,113 @@
+<h1>Muninn</h1>
+<p class="subtitle">Personal AI agent on Matrix with persistent memory and smart home control</p>
+
+<p>Muninn is a Rust-based AI assistant that lives on Matrix. Named after one of Odin's ravens
+(the one who remembers), it's designed around a core insight:
+<strong>don't grow the context window — grow the memory.</strong></p>
+
+<p>Built for sovereign compute — all processing happens on local GPU servers, no cloud dependency.
+Model-agnostic: Muninn talks to any OpenAI-compatible API, so you can point it at a local
+llama.cpp, vLLM, or Ollama endpoint — or a hosted provider, if you don't mind the cloud
+dependency and that trade-off suits you.</p>
+
+<h2>What It Can Do</h2>
+<div class="grid">
+    <div class="card">
+        <h3>Conversation</h3>
+        <p>Chat naturally on Matrix with persistent memory. Muninn remembers facts, preferences,
+        and relationships across conversations. Memories evolve through extraction, consolidation,
+        and decay — important things stick, trivial things fade.</p>
+    </div>
+    <div class="card">
+        <h3>Smart Home</h3>
+        <p>Control any Home Assistant device through natural language. "Turn off the basement lights",
+        "who is home?", "lock the front door". Uses HA's conversation API — no entity IDs needed.
+        Response time: ~100-300ms.</p>
+    </div>
+    <div class="card">
+        <h3>Weather</h3>
+        <p>Current conditions and daily forecast from Environment Canada via Home Assistant.
+        Always accurate, always local. Response time: ~11ms.</p>
+    </div>
+    <div class="card">
+        <h3>Vision</h3>
+        <p>Send Muninn a photo from your phone and it sees it. Images are downloaded from Matrix
+        (E2EE-compatible), described by the multimodal LLM, and the description flows into the
+        conversation so Muninn can reason about what it sees.</p>
+    </div>
+    <div class="card">
+        <h3>Web Research</h3>
+        <p>Search the web via SearXNG (Tor-proxied); fetch/screenshot/extract pages via the
+        <code>muninn-fetch</code> MCP server. Privacy-first: no search queries leave your network unproxied.</p>
+    </div>
+    <div class="card">
+        <h3>Math &amp; Calculations</h3>
+        <p>Python expression evaluator for math the LLM can't do reliably.
+        Compound interest, unit conversions, statistics, date math.</p>
+    </div>
+    <div class="card">
+        <h3>Shell Execution</h3>
+        <p>Run commands on the server behind a multi-gate safety pipeline: protected-hosts,
+        obfuscation, remote-exec allowlist, unsafe-file-write guard, hardcoded blocklist, then
+        an LLM risk judge. Opt-in only. 30s timeout.</p>
+    </div>
+</div>
+
+<h2>Architecture</h2>
+<div class="card">
+    <p><strong>Sub-agent design.</strong> The main LLM sees only one tool (<code>agent</code>),
+    keeping context at ~150 tokens for tool definitions. When the LLM needs external data or
+    actions, it delegates to a sub-agent running in an ephemeral context with all available tools.
+    This saves ~70% on token overhead and scales to any number of tools.</p>
+
+    <p><strong>End-to-end timing:</strong> Simple chat: ~2s. Weather query: ~6s. Home control: ~6s.
+    Web search: ~10-15s.</p>
+</div>
+
+<h2>Voice &amp; Audio</h2>
+<div class="card">
+    <p><strong>Wake-word-free voice.</strong> Satellites VAD + STT + speaker-ID locally and post to the
+    voice-hub gate, which decides whether to wake Kai (self-bleed / classifier / engagement-window /
+    solo-speaker heuristics) and forwards the winner to Muninn. Identity and room are resolved, then the
+    reply is spoken back on the speaker's own player (ducking music, not muting it).</p>
+    <p>Full path — triggers, the gate decision order, tool-level permission refusals, and TTS routing —
+    is on the <a href="/audio">Audio Pipeline</a> page.</p>
+</div>
+
+<h2>Memory System</h2>
+<div class="grid">
+    <div class="card">
+        <h3>Phase 1 <span class="phase-tag p1">Foundation</span></h3>
+        <p>SQLite + FTS5 persistent storage. Background LLM extraction worker pulls facts from every
+        conversation. Async writes, sync reads. Messages logged, memories extracted, context assembled.</p>
+    </div>
+    <div class="card">
+        <h3>Phase 2 <span class="phase-tag p2">Lifecycle</span></h3>
+        <p>Memories come alive. Ebbinghaus decay fades unused memories. Similar facts get consolidated
+        via LLM. Conversations compress into episodic summaries. Strength-weighted retrieval makes
+        important memories surface first.</p>
+    </div>
+    <div class="card">
+        <h3>Phase 3 <span class="phase-tag p3">Semantics</span></h3>
+        <p>Semantic embeddings via Ollama nomic-embed-text (768-dim). sqlite-vec for vector storage.
+        Hybrid FTS5 + vector retrieval blended via Reciprocal Rank Fusion. Semantic queries match
+        even without keyword overlap.</p>
+    </div>
+    <div class="card">
+        <h3>Phase 4 <span class="phase-tag p4">Linking</span></h3>
+        <p>Memories form a relationship graph. Co-extraction links, consolidation links, and semantic
+        links (cosine > 0.85). Retrieval walks 1-hop to surface related memories.</p>
+    </div>
+</div>
+
+<h2>Design Principles</h2>
+<div class="card">
+    <p><strong>Small context, good memory.</strong> The LLM sees ~800-1200 tokens per request: a static system prompt,
+    0-5 relevant memories, 10 recent messages, and one tool definition. Everything else lives in SQLite.</p>
+    <p><strong>Async writes, sync reads.</strong> The user never waits for memory extraction or embedding.
+    Those happen in background workers after the reply is sent.</p>
+    <p><strong>Graceful degradation.</strong> If Ollama is down, retrieval falls back to FTS5-only.
+    If HA is unreachable, the tool reports the error. The conversation always works.</p>
+    <p><strong>Privacy first.</strong> All processing on local hardware. Web searches proxied through Tor.
+    No data leaves the network except through explicit tool calls.</p>
+</div>

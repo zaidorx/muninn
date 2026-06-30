@@ -1,0 +1,147 @@
+<h1>Audio Pipeline</h1>
+<p class="subtitle">Wake-word-free voice: mic → speaker-ID gate → BotCore → spoken reply. No Home Assistant Assist in the path.</p>
+
+<h2>End-to-end overview</h2>
+<pre><code>┌─ Satellite (mic) ──────────┐     ┌─ voice-hub (.46) ─────────────┐     ┌─ Muninn (.29) ──────────────┐
+│ LVA / ESPHome-Android /    │     │ :10399 Wyoming wake proxy     │     │ voice xport :7793           │
+│ Pixel — local VAD + STT    │ ──► │ :10401 /ambient_speech (HTTP) │ ──► │ /api/voice/event            │
+│ + pyannote speaker-ID      │     │ :10398 telemetry JSONL        │     │ resolve identity + room     │
+└────────────────────────────┘     │                               │     └──────────────┬──────────────┘
+                                    │  GATE decision (engage/drop)  │                    │
+   chime/orb cue ◄─────────────────┤  + feedback cue + coalesce    │                    ▼
+                                    └───────────────────────────────┘            BotCore → LLM (agent tool)
+                                                                                         │
+   pyannote-id  .46:8092      classifier odin-small  .40:30124                  Sub-agent (all tools,
+   STT speaches .46           OmniVoice/Kokoro TTS    via HA tts.speak          gated at execute)
+                                                                                         │
+                          spoken reply ◄── TtsRouter (duck on LVA) ◄────────────────────┘</code></pre>
+
+<h2>1 · Trigger paths — how Muninn gets woken</h2>
+<div class="grid">
+    <div class="card">
+        <h3>Ambient speech <span class="phase-tag p1">primary</span></h3>
+        <p>The wake-word-free path. A <a href="/satellite">satellite</a> runs local VAD, STT's the segment, attaches
+        <code>pyannote_id</code> + <code>confidence</code> + <code>lang</code> + <code>room</code> +
+        <code>rms</code> + <code>seg_id</code>, and <code>POST</code>s to
+        <code>/ambient_speech</code> (<code>:10401</code>). You just talk — no wake word.</p>
+    </div>
+    <div class="card">
+        <h3>Wyoming wake word</h3>
+        <p>voice-hub is a transparent proxy in front of <code>wyoming-openwakeword</code>
+        (<code>:10399</code> → <code>tcp://.46:10400</code>). On a classic wake fire it grabs the
+        pre-wake ring buffer (<code>RING_SECONDS=5</code>), runs <code>_identify()</code> against
+        pyannote, and captures clips. Legacy path, still live.</p>
+    </div>
+    <div class="card">
+        <h3>Persona invocation</h3>
+        <p>A leading token — <em>"Hey Santa", "Oye Orador", "Butler…"</em> from
+        <code>PERSONA_INVOCATION_TOKENS</code> — is matched and <strong>bypasses the classifier</strong>
+        (the classifier only recognizes "Kai"/"…HA" as the assistant — it has no notion of the persona
+names). A bare invocation is <strong>ack-only</strong>: it chimes, arms a
+        one-shot follow-up window, and waits for the real request.</p>
+    </div>
+    <div class="card">
+        <h3>Direct / automation</h3>
+        <p>HA automations (e.g. the deck NFC tag) fire a <code>rest_command</code> straight at Muninn's
+        voice endpoint, skipping voice-hub entirely. Matrix text + voice-notes are a separate transport,
+        not this ambient path.</p>
+    </div>
+</div>
+
+<h2>2 · The gate (voice-hub) — engage or drop</h2>
+<p>Every ambient/wake event runs through <code>gate_decision()</code> in strict order. The first match wins.</p>
+
+<div class="flow-step"><div class="step-num">1</div><div><strong>Self-bleed <span class="badge async">drop</span></strong> — the speaker is Kai's own TTS heard back by the mic (<code>pyannote_id == "kai"</code> or any <code>tts_*</code> persona voice).</div></div>
+<div class="flow-step"><div class="step-num">2</div><div><strong>Low-confidence unknown <span class="badge async">drop</span></strong> — unknown speaker below <code>MIN_UNKNOWN_CONFIDENCE</code>. <em>Live value = <code>0.0</code> → effectively OFF; unknowns are not dropped here.</em></div></div>
+<div class="flow-step"><div class="step-num">3</div><div><strong>Persona invocation <span class="badge sync">engage</span></strong> — ack-only; arms a one-shot follow-up so the next utterance engages regardless of classified intent.</div></div>
+<div class="flow-step"><div class="step-num">4</div><div><strong>Classifier <code>for_kai</code> <span class="badge sync">engage</span></strong> — odin-small judges "addressed to Kai / a home action or query?". Opens an engagement window.</div></div>
+<div class="flow-step"><div class="step-num">5</div><div><strong>Engagement window <span class="badge sync">engage</span></strong> — a follow-up from the same speaker within <code>ENGAGEMENT_WINDOW_S=8s</code> stays addressed without repeating the address word. Unknown-labeled follow-ups on the same device are accepted (pyannote flickers); a different <em>known</em> speaker is turned away.</div></div>
+<div class="flow-step"><div class="step-num">6</div><div><strong>Post-silence + known + answerable <span class="badge sync">engage</span></strong> — cold-start after a long quiet (<code>POST_SILENCE_THRESHOLD_S=10s</code>).</div></div>
+<div class="flow-step"><div class="step-num">7</div><div><strong>Solo-speaker + answerable <span class="badge sync">engage</span></strong> — if only one identified person was heard in the last <code>RECENT_SPEAKER_WINDOW_S=30s</code>, an answerable question engages with no address word. With 2+ family members active, an address word is required — Kai stays out of conversations.</div></div>
+<div class="flow-step"><div class="step-num">8</div><div><strong>Otherwise <span class="badge async">drop</span></strong> — with an intent-aware reason, logged to telemetry.</div></div>
+
+<h3>On engage</h3>
+<ul>
+    <li><strong>Feedback cue</strong> — a chime + "listening" visual is pushed to the device immediately (decoupled from the reply round-trip), deduped against any mid-utterance <code>/early_engage</code> chime via <code>seg_id</code>.</li>
+    <li><strong>Coalesce</strong> — when several satellites hear the same utterance, a <code>COALESCE_WINDOW_S=0.8s</code> window keeps only the best by RMS, then forwards the winner to Muninn.</li>
+</ul>
+
+<h2>3 · Muninn voice transport (<code>transport/voice.rs</code>)</h2>
+<p><code>POST /api/voice/event</code> on <code>:7793</code>. Required: <code>device_id</code>, <code>transcript</code>. Optional shared-secret header (<code>X-Muninn-Voice-Secret</code>); empty = LAN-trust.</p>
+<table>
+    <tr><th>Input</th><th>Resolved via</th><th>Falls back to</th></tr>
+    <tr><td><code>pyannote_id</code></td><td><code>UserRegistry::by_pyannote_id</code> → canonical <code>user_id</code></td><td><code>sender = "unknown"</code></td></tr>
+    <tr><td><code>device_id</code></td><td><code>DeviceRegistry::by_id</code> → room + <code>media_player</code></td><td>HTTP <strong>404</strong> (rejects — never a silent void)</td></tr>
+    <tr><td><code>confidence</code></td><td>compared to <code>min_confidence</code> (live <code>0.0</code>)</td><td>accepted</td></tr>
+</table>
+<p><strong>ack-only mode:</strong> when voice-hub already chimed for a bare invocation, Muninn sets the persona but generates no reply (no double-talk). Otherwise the event becomes an <code>IncomingMessage</code> pushed into BotCore — the same entry point as Matrix and Web.</p>
+
+<h2>4 · BotCore routing — known vs unknown speaker</h2>
+<div class="grid">
+    <div class="card">
+        <h3>Known sender</h3>
+        <p><code>handle_message</code> — full path: memory context + per-user profile, persona overlay,
+        topic threading, then the LLM (which sees the <code>agent</code> tool plus flattened hot tools).</p>
+    </div>
+    <div class="card">
+        <h3>Unknown sender</h3>
+        <p><code>handle_unknown_message</code> — an <strong>ephemeral, RAM-only</strong> session
+        (content never touches the memory DB). The privacy-guard prompt now <strong>always responds</strong>
+        and explains refusals rather than deflecting.</p>
+    </div>
+</div>
+
+<h2>5 · Tool gating — always answer, refuse politely</h2>
+<div class="card">
+    <p>The sub-agent <strong>sees every tool</strong>; enforcement lives entirely at execute time
+    (<code>execute_tool</code> / <code>execute_gated</code>). For each call the gate asks:
+    <strong>is the speaker identified?</strong> and <strong>may that role use this tool?</strong></p>
+    <ul>
+        <li><strong>Allowed</strong> → run it.</li>
+        <li><strong>Unrecognized voice</strong> → <code>access_refusal("unknown", …)</code>: a warm, spoken
+        "I don't recognize your voice, so I can't control the home — someone here can enroll your voice."</li>
+        <li><strong>Recognized but not permitted</strong> → "you're not permitted to do this."</li>
+    </ul>
+    <p>The privacy floor holds: an unrecognized voice still cannot reach home control, personal/household
+    data, contacts, email, or shell — it just gets a clear reason instead of silence. Refusals keep an
+    internal <code>Access denied</code> prefix so the loop-guard / skill-extraction logic still recognizes them.</p>
+</div>
+
+<h2>6 · Spoken reply — TtsRouter (<code>tts.rs</code>)</h2>
+<p>Replies speak directly through HA <code>tts.speak</code> (a code path independent of the LLM loop, so
+audio works even when the brain is busy):</p>
+<ul>
+    <li><strong>Speaker resolution</strong> — <code>media_player.</code>/<code>notify.</code> passthrough →
+    <code>[tools.tts.speakers]</code> overrides → <code>[tools.music_rooms]</code> (verified room map) →
+    legacy aliases. One room→player map (fixed the old "gym TTS in the server room" bug).</li>
+    <li><strong>Voice → engine</strong> — <code>voice_shortcuts</code> expand short names; voices in the
+    OmniVoice set (incl. persona voices <code>narrator-es</code>, <code>storyteller</code>, <code>santa-es</code>, …)
+    route to the OmniVoice entity (<code>tts.openai_tts_kai_heart</code>), everything else to Kokoro
+    (<code>tts.openai_tts_kororo</code>). Unknown free-guesses fall back to the default voice, never silence.</li>
+    <li><strong>Ducking</strong> — on LVA fronts the announcement plays over ducked music (−14 dB) rather than
+    muting/jumping the stream. Cast/Nest players (no ESPHome front) fall back to interrupt-style <code>tts.speak</code>.</li>
+    <li><strong>Language match</strong> — multilingual personas declare reply language; the router picks the
+    matching-language voice. Notices (progress breadcrumbs) are never TTS'd.</li>
+</ul>
+
+<h2>Endpoints &amp; tunables</h2>
+<table>
+    <tr><th>Service</th><th>Address</th><th>Role</th></tr>
+    <tr><td>voice-hub Wyoming</td><td><code>:10399</code></td><td>wake-word proxy (openWakeWord upstream <code>tcp://.46:10400</code>)</td></tr>
+    <tr><td>voice-hub HTTP gate</td><td><code>:10401</code></td><td><code>/ambient_speech</code>, <code>/early_engage</code></td></tr>
+    <tr><td>voice-hub telemetry</td><td><code>:10398</code></td><td>JSONL fan-out of chunk/wake/identify/gate events</td></tr>
+    <tr><td>pyannote-id</td><td><code>.46:8092/identify</code></td><td>speaker → <code>user_id</code> + confidence</td></tr>
+    <tr><td>STT (speaches)</td><td><code>.46</code></td><td>Parakeet-TDT / wyoming-onnx-asr</td></tr>
+    <tr><td>classifier (odin-small)</td><td><code>.40:30124/v1</code></td><td>Qwen-4B <code>for_kai</code> intent JSON</td></tr>
+    <tr><td>Muninn voice xport</td><td><code>.29:7793/api/voice/event</code></td><td>identity + room resolution → BotCore</td></tr>
+    <tr><td>OmniVoice / Kokoro TTS</td><td>via HA <code>tts.speak</code></td><td><code>tts.openai_tts_kai_heart</code> / <code>tts.openai_tts_kororo</code></td></tr>
+</table>
+<table>
+    <tr><th>Knob</th><th>Live value</th><th>Effect</th></tr>
+    <tr><td><code>MIN_UNKNOWN_CONFIDENCE</code></td><td><code>0.0</code></td><td>floor to drop unknown speakers (off)</td></tr>
+    <tr><td><code>ENABLE_CLASSIFIER</code></td><td><code>1</code></td><td><code>for_kai</code> intent gate on</td></tr>
+    <tr><td><code>ENGAGEMENT_WINDOW_S</code></td><td><code>8</code></td><td>follow-up window after an address</td></tr>
+    <tr><td><code>RECENT_SPEAKER_WINDOW_S</code></td><td><code>30</code></td><td>solo-speaker recency window</td></tr>
+    <tr><td><code>POST_SILENCE_THRESHOLD_S</code></td><td><code>10</code></td><td>cold-start engage gap</td></tr>
+    <tr><td><code>COALESCE_WINDOW_S</code></td><td><code>0.8</code></td><td>multi-satellite best-RMS merge</td></tr>
+</table>

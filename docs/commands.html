@@ -1,0 +1,97 @@
+<h1>Commands</h1>
+<p class="subtitle">All commands start with ! and are dispatched in bot.rs</p>
+
+<table>
+    <tr><th>Command</th><th>Description</th><th>Phase</th></tr>
+    <tr>
+        <td><code>!ping</code></td>
+        <td>Health check — returns "pong"</td>
+        <td><span class="phase-tag p1">1</span></td>
+    </tr>
+    <tr>
+        <td><code>!status</code></td>
+        <td>Uptime, message count, active/archived memories, link count, embedding stats, tools, LLM info</td>
+        <td><span class="phase-tag p1">1</span></td>
+    </tr>
+    <tr>
+        <td><code>!memories</code></td>
+        <td>Show stored memories for this room with IDs, category, importance, and strength %</td>
+        <td><span class="phase-tag p1">1</span></td>
+    </tr>
+    <tr>
+        <td><code>!forget &lt;query&gt;</code></td>
+        <td>Delete memories matching an FTS5 query. Permanent — use with care.</td>
+        <td><span class="phase-tag p1">1</span></td>
+    </tr>
+    <tr>
+        <td><code>!clear</code></td>
+        <td>Conceptual context reset. Raw log and memories preserved — only the
+        recency window resets.</td>
+        <td><span class="phase-tag p1">1</span></td>
+    </tr>
+    <tr>
+        <td><code>!consolidate</code></td>
+        <td>Manually trigger episodic summaries + fact merging for this room.
+        Shows what was processed.</td>
+        <td><span class="phase-tag p2">2</span></td>
+    </tr>
+    <tr>
+        <td><code>!decay</code></td>
+        <td>Show memories at risk of fading (strength &lt; 30%). Helps identify
+        what might be archived soon.</td>
+        <td><span class="phase-tag p2">2</span></td>
+    </tr>
+    <tr>
+        <td><code>!graveyard</code></td>
+        <td>Show recently archived memories — soft-deleted by decay or consolidation.</td>
+        <td><span class="phase-tag p2">2</span></td>
+    </tr>
+    <tr>
+        <td><code>!links &lt;id&gt;</code></td>
+        <td>Show memory graph connections for a given memory ID. Displays link type
+        (co_extracted, consolidated, semantic), the linked memory's content, and link strength.
+        Use <code>!memories</code> to find IDs.</td>
+        <td><span class="phase-tag p4">4</span></td>
+    </tr>
+    <tr>
+        <td><code>!embed</code></td>
+        <td>Manually backfill embeddings for memories that don't have them yet.
+        Shows progress (e.g., "Embedded 10/10 memories").</td>
+        <td><span class="phase-tag p3">3</span></td>
+    </tr>
+    <tr>
+        <td><code>!topics</code> / <code>!topic &lt;id&gt;</code> / <code>!archive &lt;id&gt;</code> / <code>!retag &lt;id&gt; &lt;label&gt;</code></td>
+        <td>Topic management — list (active first), detail + recent activity, archive (exclude from classifier), rename.</td>
+        <td><span class="phase-tag p4">topics</span></td>
+    </tr>
+    <tr>
+        <td><code>!skills</code> / <code>!skill &lt;id&gt;</code> / <code>!forget-skill &lt;id&gt;</code></td>
+        <td>Procedural-memory (skill) list, detail, and archive.</td>
+        <td><span class="phase-tag p4">skills</span></td>
+    </tr>
+    <tr>
+        <td><code>!curate-skills</code> / <code>!archived-skills</code></td>
+        <td>Run the skill curator now (archives unused/low-success/idle skills) / show recently archived skills.</td>
+        <td><span class="phase-tag p4">v0.12</span></td>
+    </tr>
+    <tr>
+        <td><code>!profile [user]</code> / <code>!regenerate-profile [user]</code></td>
+        <td>Show the cached per-user dialectic profile (defaults to you) / force-regenerate it from current memories.</td>
+        <td><span class="phase-tag p4">v0.12</span></td>
+    </tr>
+    <tr>
+        <td><code>!schedules</code> / <code>!schedule &lt;id&gt;</code> / <code>!pause-schedule &lt;id&gt;</code> / <code>!resume-schedule &lt;id&gt;</code> / <code>!delete-schedule &lt;id&gt;</code></td>
+        <td>List scheduled cron tasks / show one / pause / resume / archive.</td>
+        <td><span class="phase-tag p4">sched</span></td>
+    </tr>
+    <tr>
+        <td><code>!bg-list</code> / <code>!bg-cancel &lt;id&gt;</code></td>
+        <td>List / cancel backgrounded tasks. Prefix any message with <code>!bg &lt;text&gt;</code> to force-background it.</td>
+        <td><span class="phase-tag p4">bg</span></td>
+    </tr>
+    <tr>
+        <td><code>!help</code></td>
+        <td>List all available commands</td>
+        <td><span class="phase-tag p1">1</span></td>
+    </tr>
+</table>

@@ -1,0 +1,137 @@
+<h1>Satellite — ESPHome-Android</h1>
+<p class="subtitle">A hand-rolled Kotlin app (<code>com.kai.esphome</code>, v1.1.10 / code 12) that impersonates a native ESPHome device. It's both the <strong>mic</strong> and the <strong>speaker</strong> of the voice loop — and a Swiss-army HA endpoint (media, camera, BLE, sensors, screen).</p>
+
+<h2>What it is</h2>
+<div class="card">
+    <p>An Android phone/tablet that speaks the <strong>ESPHome native API</strong> (protobuf over TCP
+    <code>:6053</code>) and advertises itself over mDNS as <code>_esphomelib._tcp</code>. Home Assistant
+    discovers and adopts it exactly like an ESP32 — no custom integration. It runs as a foreground
+    service (<code>EspHomeService</code> / <code>CompanionService</code>), auto-starts on boot
+    (<code>BootReceiver</code>), and can take device-admin for kiosk/launcher mode.</p>
+    <p>Source: <code>apps/android/esphome-android</code> (package <code>com.kai.esphome</code>). Fleet:
+    <code>k87ca</code> (kitchen), <code>lg-v495</code>, deck Pixel XL, etc. — registered in Muninn's
+    <code>[[devices]]</code> with <code>type = "esphome-android"</code>.</p>
+</div>
+
+<h2>How it wires into everything</h2>
+<pre><code>                ┌──────────────── ESPHome-Android device ───────────────┐
+   Home          │  ApiServer :6053 (ESPHome native API, mDNS adopt)     │
+   Assistant ◄──►│   ├─ media_player  ├─ camera   ├─ BLE proxy           │
+                 │   ├─ sensors       ├─ switches/buttons/selects        │
+                 │   └─ voice_assistant + mic-mute                       │
+                 │                                                       │
+   voice-hub ◄───┤  Ambient pipeline: mic → Silero VAD → STT + spk-id   │
+   (.46:10401)   │   └─ POST /ambient_speech   (or vad-stream :10402)    │
+        │        │  FeedbackChannel ◄── SSE /feedback/stream (chime cue) │
+        ▼        │                                                       │
+   Muninn ───────┤  Sendspin player ◄── TTS announce (TtsRouter) ───────┤  ► speaker
+   (.29)         │   └─ AudioRenderer ducks music under the reply        │
+                 │                                                       │
+   .29:8200 ◄────┤  Self-updater polls latest.json → PackageInstaller    │
+                 └───────────────────────────────────────────────────────┘</code></pre>
+
+<h2>Role in the audio pipeline</h2>
+<p>The satellite is the <strong>endpoint on both ends</strong> of the <a href="/audio">Audio Pipeline</a> —
+it captures and uploads speech, and it plays the spoken reply. Two capture paths:</p>
+
+<div class="grid">
+    <div class="card">
+        <h3>Local-VAD path <span class="phase-tag p1">default</span></h3>
+        <p><code>AmbientPipeline.kt</code> — a port of <code>linux_voice_assistant/ambient.py</code>.
+        Taps the int16 PCM @ 16k mic stream → <strong>Silero VAD</strong>
+        (<code>silero_vad.onnx</code> bundled) → on each speech-end it runs pyannote speaker-ID +
+        speaches STT, then <code>POST</code>s multipart to voice-hub <code>/ambient_speech</code>
+        (<code>http://.46:10401</code>).</p>
+    </div>
+    <div class="card">
+        <h3>Server-VAD path</h3>
+        <p><code>StreamingAmbientPipeline.kt</code> — fallback for 32-bit ARM devices where local
+        onnxruntime SIGBUSes. Opens a long-lived chunked <code>POST</code> to
+        <code>vad-stream /stream</code> (<code>:10402</code>) piping int16 PCM @ 16k continuously
+        (~32 KB/s); the server does VAD + pyannote + STT + voice-hub forwarding. Auto-restarts on drop.</p>
+    </div>
+</div>
+
+<div class="card">
+    <h3>The feedback back-channel</h3>
+    <p>In ambient mode the device only ever <em>uploads</em> audio — nothing tells it the gate decided to
+    respond, so it would sit dead until the TTS reply plays. <code>FeedbackChannel.kt</code> subscribes to
+    voice-hub's SSE feed <code>GET /feedback/stream?device_id=X</code> and fires the "listening"
+    chime + visual the instant the gate engages. <code>WakeChime.kt</code> plays the sound;
+    a <strong>mic-mute switch</strong> (exposed to HA) hard-stops capture.</p>
+</div>
+
+<table>
+    <tr><th>Voice piece</th><th>File</th><th>Job</th></tr>
+    <tr><td>Local ambient</td><td><code>feature/voice/AmbientPipeline.kt</code></td><td>VAD → STT → <code>/ambient_speech</code></td></tr>
+    <tr><td>Server ambient</td><td><code>feature/voice/StreamingAmbientPipeline.kt</code></td><td>raw PCM → <code>vad-stream :10402</code></td></tr>
+    <tr><td>VAD</td><td><code>feature/voice/SileroVad.kt</code></td><td>Silero v5, 512-frame, hysteresis</td></tr>
+    <tr><td>Engage cue</td><td><code>feature/voice/FeedbackChannel.kt</code></td><td>SSE → chime/orb on gate engage</td></tr>
+    <tr><td>Mic mute</td><td><code>feature/voice/MicMuteSwitch.kt</code></td><td>HA switch to silence the mic</td></tr>
+    <tr><td>VA entity</td><td><code>feature/voice/VoiceAssistantEntity.kt</code></td><td>exposes voice to HA; picks local vs server VAD</td></tr>
+</table>
+
+<h3>Playback side — Sendspin</h3>
+<p>The device registers a <strong>media_player</strong> entity backed by the Sendspin multi-room audio
+protocol (<code>feature/media/SendspinBridge.kt</code> + <code>feature/sendspin/*</code>). Muninn's
+<code>TtsRouter</code> announces the reply on this player; <code>AudioRenderer</code> ducks any playing
+music under the speech (the deck ducking overhaul) instead of muting/jumping it. Same entity also plays
+music — so the satellite is mic, chime, and speaker in one.</p>
+
+<h2>Entities it exposes to Home Assistant</h2>
+<p>HA adopts the device over <code>:6053</code> and sees a full set of ESPHome entities
+(<code>EntityManager</code> answers <code>ListEntities</code> / <code>SubscribeStates</code>; each
+<code>FeatureModule</code> handles its commands):</p>
+<table>
+    <tr><th>Domain</th><th>What it does</th></tr>
+    <tr><td><code>media_player</code></td><td>Sendspin player — TTS target + music (multi-room)</td></tr>
+    <tr><td><code>voice_assistant</code> + <code>switch</code></td><td>ambient voice + mic-mute</td></tr>
+    <tr><td><code>camera</code></td><td>WebRTC / RTSP / MJPEG / WHEP servers + H264 (Frigate/HA viewing)</td></tr>
+    <tr><td>BLE proxy</td><td>forwards BLE advertisements to HA (Bermuda / Bluetooth-proxy), like an ESP32</td></tr>
+    <tr><td><code>sensor</code> / <code>binary_sensor</code></td><td>battery, charging, motion, etc.</td></tr>
+    <tr><td><code>switch</code> / <code>button</code> / <code>select</code> / <code>number</code></td>
+        <td>screen: auto-dim, dream clock, idle watcher, launcher mode, dashboard reload, slideshow, brightness, camera res/rotation</td></tr>
+    <tr><td><code>light</code> / <code>text</code></td><td>misc capability + status surfaces</td></tr>
+</table>
+
+<h2>Beyond voice — the other feature modules</h2>
+<div class="grid">
+    <div class="card"><h3>Screen / kiosk</h3><p>Auto-dim (day/night levels), motion-aware dim, idle → dream-clock or Immich photo slideshow, dashboard reloader, launcher/HOME-alias kiosk mode.</p></div>
+    <div class="card"><h3>Camera</h3><p>Turns the phone camera into an HA camera entity via WebRTC/RTSP/MJPEG/WHEP, selectable resolution + rotation.</p></div>
+    <div class="card"><h3>BLE proxy</h3><p>Streams BLE adverts to HA — a software Bluetooth-proxy, useful where an ESP32 proxy is oversubscribed.</p></div>
+    <div class="card"><h3>Battery care</h3><p>Holds charge between min/max via a charger switch entity — protects a wall-mounted tablet's battery.</p></div>
+</div>
+
+<h2>Self-update (fleet)</h2>
+<div class="card">
+    <p><code>UpdateChecker</code> / <code>UpdateFeature</code> poll
+    <code>http://muninn-host:8200/esphome-android/latest.json</code>, compare its
+    <code>versionCode</code> against the installed build, and install a newer APK via
+    <code>PackageInstaller</code> (device-admin / sideload) — no adb push per update. Auto-update on by
+    default; the whole fleet pulls a published build within a few hours.</p>
+</div>
+
+<h2>Config (<code>DeviceConfig.kt</code>) — key fields</h2>
+<table>
+    <tr><th>Field</th><th>Default</th><th>Meaning</th></tr>
+    <tr><td><code>apiPort</code></td><td><code>6053</code></td><td>ESPHome native API (HA adopts here)</td></tr>
+    <tr><td><code>voiceHubUrl</code></td><td><code>http://.46:10401</code></td><td>ambient-speech + feedback SSE</td></tr>
+    <tr><td><code>room</code></td><td><code>""</code></td><td>feeds voice-hub room-aware RMS coalescer; match Muninn <code>[[devices]].room</code>; <code>"varies"</code> for mobile</td></tr>
+    <tr><td><code>wakeWordEnabled</code></td><td><code>false</code></td><td>canonical path is wake-word-free ambient; only on for a device with a real Wyoming server</td></tr>
+    <tr><td><code>mjpegPort</code> / <code>webrtcPort</code></td><td><code>8554</code> / <code>8555</code></td><td>camera streaming</td></tr>
+    <tr><td><code>updateUrl</code></td><td><code>.29:8200/.../latest.json</code></td><td>self-update endpoint</td></tr>
+    <tr><td><code>haUrl</code> / <code>haToken</code></td><td>—</td><td>device-local HA access for entities that call back into HA</td></tr>
+</table>
+
+<h2>Source modules</h2>
+<table>
+    <tr><th>Package</th><th>Role</th></tr>
+    <tr><td><code>protocol/</code></td><td>ESPHome native API server: <code>ApiServer</code> (:6053), <code>FrameCodec</code>, <code>MessageRouter/Registry/Handler</code>, <code>MdnsPublisher</code> (<code>_esphomelib._tcp</code>)</td></tr>
+    <tr><td><code>feature/voice/</code></td><td>ambient pipelines, Silero VAD, feedback channel, wake chime, mic-mute, VA entity</td></tr>
+    <tr><td><code>feature/media/</code> + <code>feature/sendspin/</code></td><td>media_player entity + Sendspin server/protocol/renderer/clock-sync</td></tr>
+    <tr><td><code>feature/camera/</code></td><td>WebRTC / RTSP / MJPEG / WHEP servers + H264 encoder</td></tr>
+    <tr><td><code>feature/ble/</code></td><td>BLE proxy</td></tr>
+    <tr><td><code>feature/screen/</code></td><td>dim, dream clock, idle watcher, launcher, dashboard reload, slideshow, brightness</td></tr>
+    <tr><td><code>feature/sensor/</code> · <code>feature/battery/</code> · <code>feature/update/</code></td><td>sensors · charge management · self-updater</td></tr>
+    <tr><td><code>service/</code></td><td>foreground service, boot receiver, companion service</td></tr>
+</table>

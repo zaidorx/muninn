@@ -1,0 +1,22 @@
+[Unit]
+Description=Coabai Muninn — Matrix AI agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Adjust to wherever you cloned the repo.
+ExecStart=%h/bin/kai/apps/coabai-muninn/target/release/coabai-muninn
+WorkingDirectory=%h/bin/kai/apps/coabai-muninn
+Restart=always
+RestartSec=10
+Environment=HOME=%h
+Environment=MUNINN_CONFIG=muninn.toml.local
+Environment=RUST_LOG=coabai_muninn=info
+
+[Install]
+WantedBy=default.target
+
+# Install:
+#   cp coabai-muninn.service.example ~/.config/systemd/user/coabai-muninn.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now coabai-muninn

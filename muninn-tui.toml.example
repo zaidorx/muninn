@@ -1,0 +1,42 @@
+# TUI-only config — copy to muninn-tui.toml and fill in secrets.
+# No [matrix] / [heartbeat] / [web] sections — TUI mode skips them.
+# Uses a separate DB (./data/muninn-tui.db) and reads the daemon's Matrix
+# DB read-only as a peer for shared memories.
+
+[tui]
+user_name = "You"
+channel_id = "tui:local"
+db_path = "./data/muninn-tui.db"
+
+[llm]
+api_url = "http://localhost:8080"
+model = "your-model"
+max_tokens = 4096
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+
+[memory]
+recent_messages = 20
+max_memories = 5
+extraction_enabled = true
+consolidation_enabled = false
+# ollama_url = "http://localhost:11434"
+# ollama_model = "nomic-embed-text"
+
+[tools]
+# Same tool config as the daemon — fill in what you have.
+# searxng_url = "http://localhost:8080"
+# firecrawl_url = "http://localhost:3002"
+shell_enabled = true
+shell_timeout_secs = 30
+# shell_sandbox_hosts = ["192.168.x.x"]
+# Outbound SSH/scp/rsync allowlist. Empty (or unset) = denied. See main config.
+# shell_ssh_remote_allowlist = ["192.168.x.x", "192.168.y.y"]
+# comfy_url = "http://localhost:8188"
+# ha_url = "http://homeassistant:8123"
+# ha_token = "REPLACE_ME"
+
+# Docs server on a separate port so it doesn't fight the running daemon (7790).
+[docs]
+port = 7791

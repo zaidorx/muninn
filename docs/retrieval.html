@@ -1,0 +1,90 @@
+<h1>Hybrid Retrieval</h1>
+<p class="subtitle">FTS5 keyword search + vector semantic search, blended via Reciprocal Rank Fusion</p>
+
+<h2>The Problem</h2>
+<p>Keyword search (FTS5 BM25) is fast and precise but fails on semantic similarity.
+"What GPU does the server have?" won't match "Odin has 4x RTX 3090" because there's no keyword overlap.
+Vector search catches meaning but can miss exact matches. The solution: use both.</p>
+
+<h2>How It Works</h2>
+
+<h3>Step 1: FTS5 Path</h3>
+<div class="card">
+    <p>The user's message is tokenized, stop words removed, and queried against <code>memories_fts</code>.</p>
+    <p>Results are ranked by a composite score:</p>
+    <div class="formula">ORDER BY bm25(memories_fts) / (strength &times; (1 + importance)) ASC</div>
+    <p>This means strong, important memories rank higher for the same keyword relevance.
+    Archived memories are excluded (<code>WHERE archived_at IS NULL</code>).</p>
+    <p>Results are scoped by the sender's user ID and memory scope:</p>
+    <ul>
+        <li><code>personal</code> memories — only if <code>user_id</code> matches the sender</li>
+        <li><code>room</code> memories — visible to anyone in the channel</li>
+        <li><code>global</code> memories — visible to everyone everywhere</li>
+    </ul>
+    <p>Returns up to <code>limit &times; 3</code> candidates.</p>
+</div>
+
+<h3>Step 2: Vector Path</h3>
+<div class="card">
+    <p>The user's message is embedded via Ollama nomic-embed-text (768-dim, ~10ms).</p>
+    <p>The embedding is queried against <code>vec_memories</code> using sqlite-vec KNN:</p>
+    <pre><code>SELECT memory_id, distance
+FROM vec_memories
+WHERE embedding MATCH ?1 AND k = ?2</code></pre>
+    <p>Returns up to <code>limit &times; 3</code> candidates ranked by L2 distance.</p>
+    <p>If Ollama is unreachable (timeout, error), this step is skipped entirely.</p>
+</div>
+
+<h3>Step 3: Reciprocal Rank Fusion</h3>
+<div class="card">
+    <p>Results from both paths are blended using RRF:</p>
+    <div class="formula">score(d) = 1/(k + rank<sub>fts</sub>) + 1/(k + rank<sub>vec</sub>)</div>
+    <p>Where <code>k = 60</code> (standard constant). A memory ranked #1 by both gets score
+    <code>1/61 + 1/61 = 0.033</code>. A memory ranked #1 by FTS5 but #10 by vector gets
+    <code>1/61 + 1/70 = 0.031</code>.</p>
+    <p>Top N results by blended score are returned. This naturally handles cases where
+    only one path returns results (the other contributes 0).</p>
+</div>
+
+<h3>Step 4: Graph Augmentation</h3>
+<div class="card">
+    <p>After RRF selects the top memories, the memory link graph is walked 1-hop to find related
+    memories that didn't match the query directly.</p>
+    <p>Up to <strong>3 linked memories</strong> are added to the context. Links include
+    <code>co_extracted</code> (from the same conversation), <code>consolidated</code> (merged from),
+    and <code>semantic</code> (high cosine similarity). Only active (non-archived) memories are included.</p>
+    <p>This means asking "what language does Project X use?" can also surface "Project X deploys to ARM64"
+    if the two facts were extracted together or are semantically linked.</p>
+</div>
+
+<h3>Step 5: Touch</h3>
+<div class="card">
+    <p>All retrieved memories (primary + graph-augmented) get their <code>access_count</code> bumped
+    and <code>last_accessed</code> updated. This resets the Ebbinghaus decay clock — frequently
+    recalled memories stay strong.</p>
+</div>
+
+<h2>Context Assembly</h2>
+<p>The final <code>ContextBundle</code> sent to the LLM contains:</p>
+<pre><code>[system] You are Muninn...
+
+## Relevant Memories
+- Oz prefers dark mode
+- Odin has 4x RTX 3090
+- (up to 5 injected memories)
+
+[user] (Sat, Apr 5 at 9:14 PM) message 1
+[assistant] reply 1
+... (last 10 messages)
+[user] (Sun, Apr 6 at 10:30 AM) current message</code></pre>
+<p>Total context: ~2-4K tokens. Well under any limit.</p>
+
+<h2>Fallback Behavior</h2>
+<table>
+    <tr><th>Scenario</th><th>Behavior</th></tr>
+    <tr><td>Ollama up, embeddings exist</td><td>Full hybrid (FTS5 + vector + RRF)</td></tr>
+    <tr><td>Ollama up, no embeddings yet</td><td>Vector returns empty, FTS5 results used</td></tr>
+    <tr><td>Ollama down / timeout</td><td>FTS5-only (Phase 1 behavior)</td></tr>
+    <tr><td>No FTS5 keywords match</td><td>Vector-only results returned</td></tr>
+    <tr><td>No ollama_url configured</td><td>FTS5-only permanently</td></tr>
+</table>

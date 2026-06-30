@@ -1,0 +1,166 @@
+<h1>Configuration</h1>
+<p class="subtitle">TOML config with sensible defaults — credentials in muninn.toml.local (gitignored)</p>
+
+<h2>Config Precedence</h2>
+<div class="card">
+    <p>1. <code>MUNINN_CONFIG</code> env var &rarr; path to config file<br>
+    2. Falls back to <code>muninn.toml</code> in working directory<br>
+    3. <code>muninn.toml.local</code> is gitignored — used for real credentials<br>
+    4. Systemd service sets <code>MUNINN_CONFIG=muninn.toml.local</code></p>
+</div>
+
+<h2>[matrix]</h2>
+<table>
+    <tr><th>Key</th><th>Type</th><th>Description</th></tr>
+    <tr><td><code>homeserver</code></td><td>String</td><td>Matrix homeserver URL</td></tr>
+    <tr><td><code>user_id</code></td><td>String</td><td>Bot's Matrix user ID</td></tr>
+    <tr><td><code>password</code></td><td>String</td><td>Bot's password</td></tr>
+    <tr><td><code>store_path</code></td><td>String?</td><td>E2EE crypto store path</td></tr>
+    <tr><td><code>sync_timeout</code></td><td>u64?</td><td>Sync timeout in seconds (default: 10)</td></tr>
+    <tr><td><code>allowed_users</code></td><td>[String]?</td><td>Whitelist of user IDs (empty = allow all)</td></tr>
+</table>
+
+<h2>[llm]</h2>
+<table>
+    <tr><th>Key</th><th>Type</th><th>Description</th></tr>
+    <tr><td><code>api_url</code></td><td>String</td><td>OpenAI-compatible API endpoint (e.g. Odin :30123)</td></tr>
+    <tr><td><code>model</code></td><td>String?</td><td>Model name (default: "default")</td></tr>
+    <tr><td><code>classifier_url</code> / <code>classifier_model</code></td><td>String?</td><td>Secondary endpoint for short latency-sensitive prompts (topic classifier, profile slicer). Defaults to <code>api_url</code>/<code>model</code>.</td></tr>
+    <tr><td><code>system_prompt</code></td><td>String?</td><td>Inline base prompt (legacy). Overridden by workspace files.</td></tr>
+    <tr><td><code>workspace_path</code></td><td>String?</td><td>Dir of prompt markdown (IDENTITY/SOUL/RULES/USER/TOOLS). Default <code>~/.config/muninn/workspace</code>.</td></tr>
+    <tr><td><code>max_tokens</code></td><td>u32?</td><td>Max response tokens (default: 2048)</td></tr>
+    <tr><td><code>temperature</code></td><td>f64?</td><td>Sampling temperature (Qwen: 0.6, Gemma: 1.0)</td></tr>
+    <tr><td><code>top_p</code></td><td>f64?</td><td>Nucleus sampling (default: 0.95)</td></tr>
+    <tr><td><code>top_k</code></td><td>u32?</td><td>Top-k sampling (Qwen: 20, Gemma: 64)</td></tr>
+    <tr><td><code>presence_penalty</code></td><td>f64?</td><td>Presence penalty for repetition control</td></tr>
+    <tr><td><code>reasoning_budget</code></td><td>i32?</td><td>Per-request thinking budget (llama.cpp). 0 = off.</td></tr>
+    <tr><td><code>enable_thinking</code></td><td>bool?</td><td>Thinking toggle (vLLM/Qwen <code>chat_template_kwargs</code>).</td></tr>
+    <tr><td><code>log_tool_results</code></td><td>bool?</td><td>Include tool args/results in <code>data/logs/</code> dumps (default false — privacy).</td></tr>
+    <tr><td><code>replay_capture</code></td><td>bool?</td><td>Write replayable JSONL per session to <code>data/logs/replay/</code>, last 5 per channel (default true).</td></tr>
+</table>
+
+<div class="card">
+    <h3>LLM Model Notes</h3>
+    <table>
+        <tr><th>Model</th><th>temp</th><th>top_k</th><th>reasoning</th><th>Notes</th></tr>
+        <tr>
+            <td>Qwen3.6 27B</td><td>0.6</td><td>20</td><td>off</td>
+            <td>Thinking breaks tool calls (llama.cpp #20837). <code>--jinja</code> required.</td>
+        </tr>
+        <tr>
+            <td>Gemma 4 31B</td><td>1.0</td><td>64</td><td>on (budget 128)</td>
+            <td>Google recommends thinking for tool accuracy. <code>--jinja</code> required.</td>
+        </tr>
+    </table>
+</div>
+
+<h2>[memory]</h2>
+<table>
+    <tr><th>Key</th><th>Default</th><th>Description</th></tr>
+    <tr><td><code>db_path</code></td><td><code>./data/muninn.db</code></td><td>SQLite database path</td></tr>
+    <tr><td><code>recent_messages</code></td><td>10</td><td>Messages in context window</td></tr>
+    <tr><td><code>max_memories</code></td><td>5</td><td>Memories injected per query</td></tr>
+    <tr><td><code>extraction_enabled</code></td><td>true</td><td>Background fact extraction</td></tr>
+    <tr><td><code>consolidation_enabled</code></td><td>true</td><td>Background maintenance (episodes, decay, merge)</td></tr>
+    <tr><td><code>consolidation_interval_secs</code></td><td>1800</td><td>Maintenance cycle interval (30 min)</td></tr>
+    <tr><td><code>decay_half_life_days</code></td><td>14.0</td><td>Ebbinghaus decay half-life</td></tr>
+    <tr><td><code>decay_threshold</code></td><td>0.1</td><td>Archive memories below this strength</td></tr>
+    <tr><td><code>episode_window_minutes</code></td><td>60</td><td>Time window for grouping episodes</td></tr>
+    <tr><td><code>ollama_url</code></td><td><em>None</em></td><td>Ollama API URL (enables embeddings)</td></tr>
+    <tr><td><code>ollama_model</code></td><td>nomic-embed-text</td><td>Ollama embedding model</td></tr>
+    <tr><td><code>skill_extraction_enabled</code></td><td>true</td><td>Distil successful sub-agent trajectories into skills</td></tr>
+    <tr><td><code>skill_curator_enabled</code> + <code>skill_archive_unused_after_days</code> / <code>skill_archive_idle_after_days</code> / <code>skill_min_uses_for_quality_check</code> / <code>skill_min_success_rate</code></td><td>true / 30 / 90 / 5 / 0.3</td><td>Skill janitor: archive unused/idle/low-success skills (v0.12)</td></tr>
+    <tr><td><code>profile_enabled</code> + <code>profile_min_memories</code> / <code>profile_max_chars</code> / <code>profile_refresh_after_hours</code></td><td>true / 10 / 1500 / 24</td><td>Per-user dialectic profile (Honcho-lite, v0.12)</td></tr>
+    <tr><td><code>profile_slicer_enabled</code> + <code>profile_slice_max_chars</code></td><td>false / 400</td><td>Query-aware profile slicing on the hot path (extra LLM call/turn)</td></tr>
+    <tr><td><code>dream_enabled</code> + <code>dream_interval_hours</code> / <code>dream_max_messages</code></td><td>false / 24 / 120</td><td>Opt-in nightly reflective consolidation pass (v24)</td></tr>
+    <tr><td><code>peer_db_path</code></td><td><em>None</em></td><td>Read-only peer DB for shared-memory lookup (TUI surface)</td></tr>
+</table>
+
+<h2>[tools]</h2>
+<table>
+    <tr><th>Key</th><th>Type</th><th>Description</th></tr>
+    <tr><td><code>searxng_url</code></td><td>String?</td><td>SearXNG URL for web search tool</td></tr>
+    <tr><td><code>search_max_results</code></td><td>usize?</td><td>Max search results (default: 5)</td></tr>
+    <tr><td><code>shell_enabled</code></td><td>bool?</td><td>Enable shell tool (default: false — opt-in only)</td></tr>
+    <tr><td><code>shell_timeout_secs</code></td><td>u64?</td><td>Shell command timeout (default: 30)</td></tr>
+    <tr><td><code>shell_ssh_remote_allowlist</code></td><td>[String]?</td><td>Hosts the shell tool may SSH to (empty = all outbound denied)</td></tr>
+    <tr><td><code>shell_sandbox_hosts</code></td><td>[String]?</td><td>SSH targets that skip safety gates (sandbox)</td></tr>
+    <tr><td><code>calculate_enabled</code></td><td>bool?</td><td>Enable calculate tool (default: true)</td></tr>
+    <tr><td><code>calculate_timeout_secs</code></td><td>u64?</td><td>Calculate timeout (default: 10)</td></tr>
+    <tr><td><code>ha_url</code></td><td>String?</td><td>Home Assistant URL (enables weather, home, camera, music tools)</td></tr>
+    <tr><td><code>ha_token</code></td><td>String?</td><td>HA long-lived access token</td></tr>
+    <tr><td><code>ha_allowed_users</code></td><td>[String]?</td><td>Matrix IDs allowed HA tools (AND-ed with role gate; empty = all)</td></tr>
+    <tr><td><code>music_assistant_config_entry_id</code></td><td>String?</td><td>HA Music Assistant entry id — enables library search + "play some music"</td></tr>
+    <tr><td><code>music_default_player</code></td><td>String?</td><td>Fallback media_player when no player named and room has no audio_out</td></tr>
+    <tr><td><code>comfy_url</code></td><td>String?</td><td>ComfyUI URL for image generation (enables imagine tool)</td></tr>
+    <tr><td><code>voice_server_url</code></td><td>String?</td><td>Kai voice server URL (enables speak tool)</td></tr>
+    <tr><td><code>stt_url</code> / <code>stt_token</code> / <code>stt_language</code></td><td>String?</td><td>STT endpoint (enables transcribe tool)</td></tr>
+    <tr><td><code>sandbox_path</code></td><td>String?</td><td>Dev-tools sandbox dir (default: /tmp/muninn/sandbox)</td></tr>
+    <tr><td><code>[[tools.mcp_servers]]</code></td><td>table[]</td><td>MCP servers — <code>kind = "stdio"</code> (command/args/env) or <code>"http"</code> (url/headers). Admin-gated.</td></tr>
+</table>
+<p>Page fetch is no longer a native tool — the removed <code>web_fetch</code>/<code>firecrawl_url</code> are replaced by the <code>muninn-fetch</code> HTTP MCP server.</p>
+
+<h2>[tools.email]</h2>
+<p>Enables the <code>email</code> tool (admin-only). Master <code>enabled</code> toggle plus one
+<code>[[tools.email.accounts]]</code> block per mailbox. Defaults suit Mailcow: IMAP 993 implicit-TLS,
+SMTP 587 STARTTLS. Credentials live in <code>muninn.toml.local</code>.</p>
+<table>
+    <tr><th>Key</th><th>Type</th><th>Description</th></tr>
+    <tr><td><code>enabled</code></td><td>bool?</td><td>Master toggle. Absent/false &rarr; tool not registered.</td></tr>
+    <tr><td><code>[[tools.email.accounts]]</code></td><td>table[]</td><td>One per mailbox. Fields below.</td></tr>
+    <tr><td>↳ <code>id</code> / <code>name</code> / <code>default</code> / <code>enabled</code></td><td>String / String? / bool? / bool?</td><td>Selector the LLM names; label; default account; per-account toggle</td></tr>
+    <tr><td>↳ <code>imap_host</code> / <code>imap_port</code> / <code>imap_security</code></td><td>String / u16? / String?</td><td>IMAP host; port (993); <code>ssl</code>|<code>starttls</code>|<code>none</code></td></tr>
+    <tr><td>↳ <code>smtp_host</code> / <code>smtp_port</code> / <code>smtp_security</code></td><td>String? / u16? / String?</td><td>Defaults to imap_host; port (587); <code>starttls</code>|<code>ssl</code>|<code>none</code></td></tr>
+    <tr><td>↳ <code>user</code> / <code>password</code></td><td>String / String</td><td>Login for BOTH IMAP and SMTP</td></tr>
+    <tr><td>↳ <code>from_address</code> / <code>from_name</code> / <code>archive_folder</code> / <code>trash_folder</code></td><td>String?</td><td>From (defaults to user); display name; Archive; Trash</td></tr>
+</table>
+
+<h2>[tools.calendar]</h2>
+<p>Enables the <code>calendar</code> tool + reminder worker (admin-only). One shared calendar; events
+stored locally and best-effort mirrored to SOGo CalDAV. Recurring events supported.</p>
+<table>
+    <tr><th>Key</th><th>Type</th><th>Description</th></tr>
+    <tr><td><code>enabled</code></td><td>bool?</td><td>Master toggle (gates the tool AND the reminder worker).</td></tr>
+    <tr><td><code>default_reminders</code></td><td>[String]?</td><td>Lead times when the user doesn't specify (default <code>["1 day", "1 hour"]</code>). Each is "&lt;N&gt; minute|hour|day|week".</td></tr>
+    <tr><td><code>[[tools.calendar.accounts]]</code></td><td>table[]</td><td>One per calendar. Fields below.</td></tr>
+    <tr><td>↳ <code>id</code> / <code>name</code> / <code>default</code> / <code>enabled</code></td><td>String / String? / bool? / bool?</td><td>Selector; label; default; per-account toggle</td></tr>
+    <tr><td>↳ <code>caldav_url</code> / <code>user</code> / <code>password</code></td><td>String</td><td>CalDAV collection URL (e.g. <code>…/SOGo/dav/&lt;user&gt;/Calendar/personal/</code>) + basic-auth creds</td></tr>
+</table>
+
+<h2>[tools.contacts]</h2>
+<p>Enables the <code>contacts</code> tool (admin-only) — CardDAV name&rarr;email/phone lookup over a single
+address book (e.g. SOGo's Personal Address Book; reuses the mailbox creds).</p>
+<table>
+    <tr><th>Key</th><th>Type</th><th>Description</th></tr>
+    <tr><td><code>enabled</code></td><td>bool?</td><td>Master toggle. Absent/false &rarr; tool not registered.</td></tr>
+    <tr><td><code>carddav_url</code></td><td>String</td><td>CardDAV collection URL, e.g. <code>…/SOGo/dav/&lt;user&gt;/Contacts/personal/</code></td></tr>
+    <tr><td><code>user</code> / <code>password</code></td><td>String</td><td>Basic-auth credentials (muninn.toml.local)</td></tr>
+</table>
+
+<h2>[tools.youtube]</h2>
+<p>Enables the <code>youtube</code> tool (admin/adult) — transcript&rarr;summary via <code>yt-dlp</code>.
+Requires the <code>yt-dlp</code> binary on the host.</p>
+<table>
+    <tr><th>Key</th><th>Type</th><th>Description</th></tr>
+    <tr><td><code>enabled</code></td><td>bool?</td><td>Master toggle. Absent/false &rarr; tool not registered.</td></tr>
+    <tr><td><code>binary</code></td><td>String?</td><td>Path to <code>yt-dlp</code> (default: resolved via PATH).</td></tr>
+    <tr><td><code>default_lang</code></td><td>String?</td><td>Preferred caption language (default <code>en</code>).</td></tr>
+</table>
+
+<h2>[tools.research]</h2>
+<p>Enables the <code>research</code> tool (admin/adult) — deep plan&rarr;search&rarr;fetch&rarr;synthesize
+into a cited brief, over the top-level <code>[tools] searxng_url</code>. Slow → run backgrounded (<code>!bg</code>).</p>
+<table>
+    <tr><th>Key</th><th>Type</th><th>Description</th></tr>
+    <tr><td><code>enabled</code></td><td>bool?</td><td>Master toggle. Absent/false &rarr; tool not registered.</td></tr>
+    <tr><td><code>max_subquestions</code></td><td>usize?</td><td>Sub-questions the planner expands into (default 3, max 6).</td></tr>
+    <tr><td><code>results_per_search</code></td><td>usize?</td><td>Results fetched per sub-question (default 4, max 10).</td></tr>
+    <tr><td><code>max_page_chars</code></td><td>usize?</td><td>Per-page text cap fed to synthesis (default 4000).</td></tr>
+    <tr><td><code>fetch_pages</code></td><td>bool?</td><td>Fetch + read result pages (default true); false = snippets only.</td></tr>
+</table>
+
+<h2>[docs]</h2>
+<table>
+    <tr><th>Key</th><th>Default</th><th>Description</th></tr>
+    <tr><td><code>port</code></td><td>7790</td><td>Port for the embedded docs web server</td></tr>
+</table>

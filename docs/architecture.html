@@ -1,0 +1,161 @@
+<h1>Architecture</h1>
+<p class="subtitle">Sub-agent design, pluggable transports, async background workers</p>
+
+<h2>System Overview</h2>
+<pre><code>Transport(s) ──[IncomingMessage]──► mpsc channel ──► BotCore
+                                                    │
+BotCore ──[Memory]──► log_and_build_context() ──► LLM (sees only "agent" tool)
+                                                    │
+                                          [if tool call] ──► Sub-Agent
+                                                    │         (ephemeral context)
+                                                    │         ├── weather (HA)
+                                                    │         ├── home_query / home_action (HA)
+                                                    │         ├── music (Music Assistant via HA)
+                                                    │         ├── camera (HA + vision LLM)
+                                                    │         ├── imagine (ComfyUI)
+                                                    │         ├── calculate (Python)
+                                                    │         ├── web_search (SearXNG) + muninn-fetch (MCP)
+                                                    │         ├── speak / transcribe / memory_lookup / schedule
+                                                    │         ├── email (IMAP+SMTP) / calendar (CalDAV + reminders)
+                                                    │         └── shell (2-gate safety) + file/code (sandbox)
+                                                    │
+                                          log_response() ──► Transport
+                                                    │
+                                          [async] extraction worker ──► memories DB
+                                          [async] maintenance worker (30min timer)
+                                          [async] schedule tick worker (60s) ──► cron tasks
+                                          [async] calendar reminder worker (60s) ──► appointment reminders
+                                                    ├── episodic summaries
+                                                    ├── fact consolidation + correction detection
+                                                    ├── Ebbinghaus decay
+                                                    ├── embedding backfill
+                                                    ├── semantic link discovery
+                                                    └── link cleanup</code></pre>
+
+<h2>Sub-Agent Design</h2>
+<div class="card">
+    <p>The main LLM sees only <strong>one tool definition</strong> (<code>agent</code>, ~150 tokens),
+    keeping the conversation context lean. When the LLM decides it needs a tool, it delegates to a
+    <strong>sub-agent</strong> that runs in an ephemeral context with all available tools.</p>
+    <ul>
+        <li><strong>70% token savings</strong> on tool definitions per request</li>
+        <li><strong>Scales infinitely</strong> — adding tools doesn't bloat the main context</li>
+        <li><strong>Isolates tool execution</strong> — sub-agent context is thrown away after each call</li>
+    </ul>
+    <p>The sub-agent has its own system prompt and tool loop (up to 25 rounds; the main loop caps at 8),
+    with a forced text reply on the last round. Before a <em>state-changing</em> task is declared
+    done, an L2 completion check verifies the outcome actually happened and re-asks on a gap. It fires
+    only when a tool mutated state (a file write/edit, code run, or a shell command that actually
+    writes/installs/restarts/deletes) — pure reads like <code>journalctl</code> or <code>cat</code>
+    skip it, so "show me X" requests don't loop.</p>
+</div>
+
+<h2>Source Modules</h2>
+<table>
+    <tr><th>File</th><th>Role</th></tr>
+    <tr><td><code>main.rs</code></td><td>Startup: config, LLM, memory, inner tools, agent wrapper, transports, docs server</td></tr>
+    <tr><td><code>bot.rs</code></td><td>Core logic: command dispatch, LLM routing, tool loop, timing instrumentation, emoji reactions</td></tr>
+    <tr><td><code>llm.rs</code></td><td>OpenAI-compatible HTTP client (chat, tool calls, per-request sampling params, context logging)</td></tr>
+    <tr><td><code>config.rs</code></td><td>TOML config structs with optional fields and defaults</td></tr>
+    <tr><td><code>embedding.rs</code></td><td>Ollama HTTP client for nomic-embed-text (768-dim)</td></tr>
+    <tr><td><code>media.rs</code></td><td>Shared queues: PendingImage (sync), BackgroundImageJob (async generation)</td></tr>
+    <tr><td><code>mcp.rs</code></td><td>MCP client — stdio JSON-RPC + HTTP/streamable-http (FastMCP). In production for <code>muninn-fetch</code> (page fetch/screenshot/extract); admin-gated</td></tr>
+    <tr><td><code>transport/mod.rs</code></td><td>Transport trait + IncomingMessage struct (text + optional image_data)</td></tr>
+    <tr><td><code>transport/matrix.rs</code></td><td>Matrix E2EE implementation: sync loop, session persistence, image download</td></tr>
+</table>
+
+<h2>Tool Modules</h2>
+<table>
+    <tr><th>File</th><th>Role</th><th>Response time</th></tr>
+    <tr><td><code>tools/mod.rs</code></td><td>Tool trait + ToolRegistry</td><td>—</td></tr>
+    <tr><td><code>tools/agent.rs</code></td><td>Sub-agent: wraps all inner tools, runs ephemeral LLM calls</td><td>2-6s total</td></tr>
+    <tr><td><code>tools/weather.rs</code></td><td>HA REST API + Environment Canada forecast</td><td>~11ms</td></tr>
+    <tr><td><code>tools/home.rs</code></td><td>HA conversation API — natural language home control</td><td>~100-300ms</td></tr>
+    <tr><td><code>tools/camera.rs</code></td><td>HA camera snapshot + Odin vision LLM + Frigate sensors. Uploads to Matrix</td><td>~10s</td></tr>
+    <tr><td><code>tools/imagine.rs</code></td><td>ComfyUI Flux Klein 9B — txt2img + img2img with async placeholder flow</td><td>~40-90s</td></tr>
+    <tr><td><code>tools/calculate.rs</code></td><td>Python expression evaluator (sandboxed subprocess)</td><td>~100ms</td></tr>
+    <tr><td><code>tools/web_search.rs</code></td><td>SearXNG web search (page fetch via muninn-fetch MCP)</td><td>~1-3s</td></tr>
+    <tr><td><code>tools/music.rs</code></td><td>Music Assistant control via HA (play/queue/volume/transfer)</td><td>~100-300ms</td></tr>
+    <tr><td><code>tools/shell.rs</code></td><td>Safety-judged shell execution (2-gate: blocklist + LLM judge)</td><td>~100ms</td></tr>
+    <tr><td><code>tools/email.rs</code></td><td>IMAP read/search/flags + SMTP send over configured mailboxes (imap/mail-parser/lettre, spawn_blocking)</td><td>~0.3-2s</td></tr>
+    <tr><td><code>tools/calendar.rs</code></td><td>Appointments + recurring (rrule) + reminder worker; local SQLite truth + best-effort SOGo CalDAV push</td><td>~0.3-1s</td></tr>
+    <tr><td><code>tools/contacts.rs</code></td><td>CardDAV name&rarr;email/phone lookup + add over SOGo (addressbook-query REPORT, hand-rolled vCard parse)</td><td>~0.3-1s</td></tr>
+    <tr><td><code>tools/youtube.rs</code></td><td>YouTube transcript&rarr;summary via yt-dlp (auto-caption VTT &rarr; cleaned transcript &rarr; LLM)</td><td>~5-15s</td></tr>
+    <tr><td><code>tools/research.rs</code></td><td>Deep research: plan&rarr;SearXNG&rarr;fetch (SSRF-guarded)&rarr;synthesize a cited brief; bounded, background via !bg</td><td>~30-90s</td></tr>
+</table>
+
+<h2>Memory Modules</h2>
+<table>
+    <tr><th>File</th><th>Role</th></tr>
+    <tr><td><code>memory/mod.rs</code></td><td>Public API: Memory struct, context building, stats</td></tr>
+    <tr><td><code>memory/store.rs</code></td><td>SQLite operations: messages, memories, FTS5, vectors, archive</td></tr>
+    <tr><td><code>memory/retrieval.rs</code></td><td>Context assembly: recent messages + hybrid FTS5/vector search (UTC → Eastern time)</td></tr>
+    <tr><td><code>memory/extraction.rs</code></td><td>Background worker: LLM fact extraction, dedup, correction detection, embedding</td></tr>
+    <tr><td><code>memory/maintenance.rs</code></td><td>Background worker: episodes, consolidation, decay, backfill, semantic linking</td></tr>
+    <tr><td><code>memory/schema.rs</code></td><td>DDL constants, versioned migrations (v1 → v28)</td></tr>
+</table>
+
+<h2>Message Flow</h2>
+<div class="flow-step">
+    <div class="step-num">1</div>
+    <div>Message arrives from Matrix transport via mpsc channel (text or image)</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">1.5</div>
+    <div>If image attached: <span class="badge sync">VISION</span> <code>llm.describe_image()</code> — base64 data URI
+    → multimodal LLM call → text description injected into message body. Shows 👁️ reaction during processing.</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">2</div>
+    <div><span class="badge sync">SYNC</span> <code>memory.log_and_build_context()</code> — INSERT user message,
+    hybrid search (FTS5 + vector RRF) + 1-hop graph augmentation → ContextBundle (~40-80ms)</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">3</div>
+    <div><code>llm.chat_with_tools()</code> — system prompt + memories + recent messages + agent tool def.
+    LLM decides: direct reply or delegate to agent (~1.5-3s)</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">4</div>
+    <div>If agent called → sub-agent runs with all inner tools (typically 1-3 rounds, ~2-6s; up to 25).
+    Tool results flow back to main LLM for final response.</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">5</div>
+    <div><span class="badge sync">SYNC</span> <code>memory.log_response()</code> — INSERT assistant message,
+    enqueue extraction job</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">6</div>
+    <div>Send reply to transport → user sees response</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">7</div>
+    <div><span class="badge async">ASYNC</span> Extraction worker: LLM extracts facts → dedup via Jaccard →
+    upsert memories → correction detection → generate embeddings → create co-extraction links</div>
+</div>
+
+<h2>Context Optimization</h2>
+<div class="card">
+    <ul>
+        <li><strong>Static system prompt</strong> — user context baked in, preserves llama.cpp KV cache</li>
+        <li><strong>Single tool definition</strong> — ~150 tokens vs ~500+ for all tools</li>
+        <li><strong>Timestamps on messages</strong> — year included for date awareness without changing system prompt</li>
+        <li><strong>Memories only when relevant</strong> — FTS5/vector search, not always injected</li>
+        <li><strong>Context logging</strong> — <code>data/logs/YYYY-MM-DD.log</code> with timing for optimization</li>
+    </ul>
+</div>
+
+<h2>Observability</h2>
+<div class="card">
+    <p>Every step is timed and logged with <code>⏱</code> prefix in journalctl:</p>
+    <pre><code>⏱ Memory context: 42ms
+⏱ LLM tool decision: 1.7s
+⏱ Agent initial LLM: 1.9s
+⏱ Agent tool home exec: 132ms (20 chars)
+⏱ Agent LLM continuation (round 1): 400ms
+⏱ Tool agent exec: 2.4s (62 chars)
+⏱ LLM continuation (round 1): 500ms
+⏱ Total end-to-end: 6.1s</code></pre>
+    <p>Context logs include full conversation dumps, thinking content (when present), and token estimates.</p>
+</div>

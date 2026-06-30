@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Launch the Muninn TUI surface.
+# Uses ./data/muninn-tui.db with the live Matrix DB attached read-only as a
+# peer; docs server on 7791 so it doesn't fight the running daemon's 7790.
+#
+# Usage:
+#   muninn-tui              run the existing release binary (local)
+#   muninn-tui --build      rebuild before launching (after code changes)
+#   muninn-tui --tail       tail data/muninn-tui.log instead of launching
+#   muninn-tui --remote     SSH to the daemon host and run the TUI there
+#
+# Remote mode (--remote, or MUNINN_DEFAULT_REMOTE=1):
+#   - SSH -t to $MUNINN_REMOTE_HOST (default: user@muninn-host)
+#   - cd to $MUNINN_REMOTE_DIR (default: ~/coabai-muninn)
+#   - exec MUNINN_CONFIG=$MUNINN_REMOTE_CFG ./coabai-muninn --tui
+#   The remote host must already have the binary and a muninn-tui.toml.
+#
+# Install:
+#   ln -s "$PWD/muninn-tui.example" ~/bin/muninn-tui
+#   chmod +x ~/bin/muninn-tui
+
+set -euo pipefail
+
+# Resolve the muninn dir from this script's location (handles symlinks).
+SCRIPT="$(readlink -f "$0")"
+MUNINN_DIR="$(dirname "$SCRIPT")"
+BIN="$MUNINN_DIR/target/release/coabai-muninn"
+CFG="$MUNINN_DIR/muninn-tui.toml"
+LOG="$MUNINN_DIR/data/muninn-tui.log"
+
+REMOTE_HOST="${MUNINN_REMOTE_HOST:-user@muninn-host}"
+REMOTE_DIR="${MUNINN_REMOTE_DIR:-~/coabai-muninn}"
+REMOTE_CFG="${MUNINN_REMOTE_CFG:-muninn-tui.toml}"
+REMOTE_BIN="${MUNINN_REMOTE_BIN:-./coabai-muninn}"
+
+remote=0
+[[ "${MUNINN_DEFAULT_REMOTE:-0}" == "1" ]] && remote=1
+
+case "${1:-}" in
+    --build)
+        shift
+        echo "Building release..."
+        cd "$MUNINN_DIR"
+        cargo build --release
+        ;;
+    --tail)
+        exec tail -F "$LOG"
+        ;;
+    --remote)
+        shift
+        remote=1
+        ;;
+    --local)
+        shift
+        remote=0
+        ;;
+    -h|--help)
+        sed -n '2,17p' "$0"
+        exit 0
+        ;;
+esac
+
+if [[ "$remote" == "1" ]]; then
+    echo "[muninn-tui] remote → $REMOTE_HOST:$REMOTE_DIR" >&2
+    # -t forces a pty so ratatui can drive the terminal; quoting via printf %q
+    # so spaces / globs in $@ survive the second shell.
+    cmd="cd $REMOTE_DIR && MUNINN_CONFIG=$REMOTE_CFG $REMOTE_BIN --tui"
+    for arg in "$@"; do cmd="$cmd $(printf %q "$arg")"; done
+    exec ssh -t "$REMOTE_HOST" "$cmd"
+fi
+
+cd "$MUNINN_DIR"
+[[ -x "$BIN" ]] || { echo "binary not found at $BIN — run 'muninn-tui --build' first" >&2; exit 1; }
+[[ -f "$CFG" ]] || { echo "config not found at $CFG — copy muninn-tui.toml.example" >&2; exit 1; }
+
+exec env MUNINN_CONFIG="$CFG" "$BIN" --tui "$@"

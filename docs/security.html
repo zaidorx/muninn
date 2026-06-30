@@ -1,0 +1,148 @@
+<h1>Safety &amp; Gating</h1>
+<p class="subtitle">How shell and tool calls are vetted before they run</p>
+
+<p>Muninn can run shell commands, reach other hosts over SSH, and act on the home
+unattended. The thing that makes that safe is not the model's good judgement — it
+is a <strong>deterministic gate pipeline</strong> that inspects every command
+<em>before</em> execution. The guiding principle:</p>
+
+<div class="card">
+    <h3>Deterministic rules guard the unmistakable; the LLM judges the nuanced</h3>
+    <p>Anything catastrophic or categorically off-limits (partition wipes, fork bombs,
+    reaching a protected host, encoded-payload bypasses) is blocked by <strong>hardcoded
+    pattern matching</strong> — the model never gets a vote. Only the genuinely ambiguous
+    middle ground (&ldquo;is <code>git reset --hard HEAD~1</code> reasonable self-admin?&rdquo;)
+    is delegated to an LLM <strong>safety judge</strong>, and that judge is the
+    <em>last</em> gate, not the first. Safety never depends on the prompt being obeyed.</p>
+</div>
+
+<h2>The Gate Pipeline</h2>
+<p>Every <code>shell</code> invocation passes through these checks in order
+(<code>src/tools/shell.rs</code>). Any gate can stop the command and return a message
+to the LLM instead of executing.</p>
+
+<div class="flow-step">
+    <div class="step-num">0</div>
+    <div><strong>Self-service control</strong> — a command that would restart, stop, or
+    kill Muninn's own service is refused and redirected to the <code>self_restart</code>
+    tool. Absolute; runs before every bypass.</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">0</div>
+    <div><strong>Protected hosts</strong> — any command mentioning a host in
+    <code>shell_protected_hosts</code> is blocked, even tunnelled through a sandbox hop.
+    These machines are never SSH-reachable.</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">0a</div>
+    <div><strong>Obfuscation</strong> — interpreter / encoded-payload wrappers
+    (<code>python -c</code>, <code>base64 -d | sh</code>, paramiko/fabric, &hellip;) are
+    rejected before the sandbox shortcut, so nothing can smuggle a remote session inside
+    an interpreter.</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">0b</div>
+    <div><strong>Remote-exec allowlist</strong> — outbound <code>ssh</code>/<code>scp</code>/
+    <code>rsync</code>/&hellip; must target a host in <code>shell_sandbox_hosts</code> or
+    <code>shell_ssh_remote_allowlist</code>. <strong>An empty allowlist denies all
+    outbound remote-exec.</strong> <code>localhost</code>/<code>127.0.0.1</code> are always
+    local.</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">0c</div>
+    <div><strong>Unsafe file write</strong> — a file-content write whose content still
+    carries shell substitution (<code>`&hellip;`</code> or <code>$(&hellip;)</code>) —
+    an <code>echo</code>/<code>printf</code> redirected/teed to a file, or an
+    <strong>unquoted</strong> heredoc (<code>&lt;&lt; EOF</code>, not
+    <code>&lt;&lt; 'EOF'</code>) — is blocked, because bash <em>executes</em> that
+    substitution instead of writing it literally. The rejection points at the safe
+    quoted-heredoc form. Universal: fires <strong>even under
+    <code>shell_local_full_access</code></strong> — it is the gate that prevents a
+    rule's literal backticks from running a command and dumping its output into the
+    target file.</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">1</div>
+    <div><strong>Fast-reject</strong> — a deterministic substring scan against a list of
+    dangerous patterns (recursive deletes, disk/partition destruction, fork bombs,
+    firewall flush, shutdown/reboot, sudo escalation, pipe-to-shell, cluster/container
+    nukes, history wipes, force-push&hellip;). Matched before any LLM call.</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">2</div>
+    <div><strong>Safety judge (LLM)</strong> — whatever survives the deterministic gates
+    is rated <code>safe</code> / <code>caution</code> / <code>dangerous</code> by the
+    model. <code>dangerous</code> blocks; <code>caution</code> is logged and allowed;
+    <code>safe</code> runs. <strong>If the judge call fails, the command is blocked</strong>
+    (fail-closed).</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">3</div>
+    <div><strong>Execute</strong> — the command runs with an idle timeout (30&nbsp;s
+    default; 120&nbsp;s for sandbox / full-access paths).</div>
+</div>
+
+<h2>The Catastrophic Floor</h2>
+<div class="card">
+    <h3>A hard tripwire that no flag can lift</h3>
+    <p>A small subset of the reject list is <strong>irreversible host destruction</strong> —
+    recursive wipes of <code>/</code> or <code>$HOME</code>, raw writes to
+    <code>/dev/sd*</code>/<code>/dev/nvme*</code>, <code>mkfs</code>/<code>wipefs</code>/
+    <code>fdisk</code>/<code>parted</code>, and fork bombs. These are caught by
+    <code>fast_reject_catastrophic()</code> and fire <strong>even under
+    <code>shell_local_full_access</code></strong>, which otherwise skips the judge and the
+    full reject list. There is no operational reason to run them, so they are blocked
+    deterministically with the model out of the loop entirely.</p>
+</div>
+
+<h2>Full-Access Bypass Flags</h2>
+<p>Two opt-in flags loosen the gates for trusted self-administration. Crucially, neither
+lifts Gates&nbsp;0/0a/0b — a bypassed command still cannot reach a protected host, smuggle
+an obfuscated payload, or SSH outside the allowlist.</p>
+
+<table>
+    <tr><th>Flag</th><th>Scope</th><th>Skips</th><th>Still enforced</th></tr>
+    <tr>
+        <td><code>shell_local_full_access</code></td>
+        <td>Commands that run on <em>this</em> host (no outbound remote-exec)</td>
+        <td>The safety judge and the full fast-reject list</td>
+        <td>Self-service, protected-hosts, obfuscation, remote-allowlist, <strong>and the
+        catastrophic floor</strong></td>
+    </tr>
+    <tr>
+        <td><code>shell_adb_full_access</code></td>
+        <td>A single bare <code>adb</code> invocation (no top-level shell operators)</td>
+        <td>Fast-reject <em>and</em> the safety judge</td>
+        <td>Self-service, protected-hosts, obfuscation, remote-allowlist</td>
+    </tr>
+</table>
+
+<p>The trade-off is explicit: <code>local_full_access</code> lets Muninn self-administer its
+own box (<code>sudo</code>, <code>systemctl</code>, <code>apt</code>, <code>docker</code>,
+<code>git reset</code>, <code>iptables</code>&hellip;) but drops the deterministic floor from
+the full reject list down to the catastrophic subset. Enable it only on a host you trust
+Muninn to own.</p>
+
+<h2>Deterministic vs. LLM</h2>
+<p>The defining property of the design — almost everything is hardcoded; the model is one
+gate among many, and the only non-deterministic one.</p>
+
+<table>
+    <tr><th>Check</th><th>Type</th></tr>
+    <tr><td>Self-service control</td><td>Deterministic</td></tr>
+    <tr><td>Protected hosts</td><td>Deterministic</td></tr>
+    <tr><td>Obfuscation / encoded payloads</td><td>Deterministic</td></tr>
+    <tr><td>Remote-exec allowlist</td><td>Deterministic</td></tr>
+    <tr><td>Fast-reject (dangerous patterns)</td><td>Deterministic</td></tr>
+    <tr><td>Catastrophic floor (irreversible)</td><td>Deterministic</td></tr>
+    <tr><td>Safety judge (<code>safe</code>/<code>caution</code>/<code>dangerous</code>)</td><td><strong>LLM</strong></td></tr>
+</table>
+
+<div class="card">
+    <h3>Role gating sits in front of all of this</h3>
+    <p>Before a command ever reaches the pipeline, the <strong>role-based tool filter</strong>
+    decides whether the caller may use <code>shell</code> at all — it is <code>admin</code>-only.
+    The gates above are the second line for the privileged path, not the first. See the
+    <a href="/tools">Tools</a> and <a href="/config">Config</a> pages for the permissions
+    matrix and the <code>shell_*</code> config keys.</p>
+</div>

@@ -1,0 +1,10 @@
+/target
+/data
+.env
+# real local config (IPs + identity registry) — use muninn.toml.example as the template
+muninn.toml
+muninn.toml.local
+deploy.env
+muninn-tui.toml
+workspace/
+muninn-config

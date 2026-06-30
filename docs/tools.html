@@ -1,0 +1,296 @@
+<h1>Tool System</h1>
+<p class="subtitle">Sub-agent architecture with Home Assistant integration</p>
+
+<h2>How It Works</h2>
+<p>Muninn uses a <strong>sub-agent architecture</strong> for tool execution. The main LLM sees only
+one tool definition (<code>agent</code>), keeping the conversation context lean. When the LLM needs
+external data or actions, it delegates to a sub-agent that has access to all available tools.</p>
+
+<h3>Two-Layer Tool Flow</h3>
+<div class="flow-step">
+    <div class="step-num">1</div>
+    <div>Main LLM receives user message + single <code>agent</code> tool definition (~150 tokens)</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">2</div>
+    <div>LLM decides to delegate: <code>agent({"task": "Get weather for Toronto today"})</code></div>
+</div>
+<div class="flow-step">
+    <div class="step-num">3</div>
+    <div>Sub-agent runs in ephemeral context with all inner tools (weather, home, calculate, etc.)</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">4</div>
+    <div>Sub-agent calls the appropriate tool, gets results, returns a concise answer</div>
+</div>
+<div class="flow-step">
+    <div class="step-num">5</div>
+    <div>Main LLM receives the agent's answer and formulates the final reply to the user</div>
+</div>
+
+<div class="card">
+    <h3>Why Sub-Agent?</h3>
+    <ul>
+        <li><strong>70% token savings</strong> — ~150 tokens for one tool def vs ~500+ for six</li>
+        <li><strong>Scales infinitely</strong> — adding tools doesn't grow the main context</li>
+        <li><strong>Clean separation</strong> — sub-agent context is ephemeral, thrown away after each call</li>
+        <li>The main loop caps at <strong>8 rounds</strong>, the sub-agent at <strong>25</strong>. The last
+        round strips tool definitions to force a text reply. A loop-detector trip with rounds left now
+        injects a "change tack" nudge and keeps the tools (course-correct, not kill); a garbled/empty final
+        reply is re-asked up to 4&times; before any fallback.</li>
+    </ul>
+</div>
+
+<h2>Tool Trait</h2>
+<pre><code>#[async_trait]
+pub trait Tool: Send + Sync {
+    fn name(&self) -> &str;
+    fn definition(&self) -> ToolDefinition;
+    async fn execute(&self, arguments: &str) -> Result&lt;String&gt;;
+}</code></pre>
+<p>Inner tools are registered in <code>main.rs</code> and passed to the <code>AgentTool</code>,
+which wraps them for the sub-agent. The main LLM's <code>ToolRegistry</code> only contains the agent.</p>
+
+<h2>Built-in Tools</h2>
+
+<div class="card">
+    <h3>weather</h3>
+    <p>Current conditions and daily forecast from Environment Canada via Home Assistant.</p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>HA REST API (<code>/api/states/weather.home_forecast</code> + <code>/api/services/weather/get_forecasts</code>)</td></tr>
+        <tr><td>Parameters</td><td><code>{"days": 3}</code> (1-7, default 3)</td></tr>
+        <tr><td>Response time</td><td>~11ms (local network)</td></tr>
+        <tr><td>Output</td><td>Current temp/conditions/wind/humidity + daily forecast with highs/lows/precip</td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <h3>home_query / home_action</h3>
+    <p>Smart home via Home Assistant's conversation API. Split into a read tool (<code>home_query</code>:
+    "is the basement light on?") and a write tool (<code>home_action</code>: "turn off the lights") so
+    the role filter can gate writes independently. Natural language in, action out.</p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>HA <code>/api/conversation/process</code></td></tr>
+        <tr><td>Parameters</td><td><code>{"command": "turn off the kitchen lights"}</code></td></tr>
+        <tr><td>Response time</td><td>~100-300ms</td></tr>
+        <tr><td>Capabilities</td><td>Lights, locks, sensors, climate, media, covers — anything HA exposes</td></tr>
+    </table>
+    <p>HA's intent system handles entity resolution — Muninn doesn't need to know entity IDs.</p>
+    <h3>Example</h3>
+    <pre><code>User: "turn off the basement lights"
+Main LLM → agent({"task": "Turn off the basement lights"})
+Sub-agent → home({"command": "turn off the basement lights"})
+HA → "Turned off the lights"
+Reply: "Done, Oz. The basement lights are now off."</code></pre>
+</div>
+
+<div class="card">
+    <h3>calculate</h3>
+    <p>Python expression evaluator for math, unit conversions, date calculations.</p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>Python 3 subprocess via stdin (sandboxed with <code>env_clear</code>)</td></tr>
+        <tr><td>Parameters</td><td><code>{"expression": "2**10 + 3.14"}</code></td></tr>
+        <tr><td>Timeout</td><td>10 seconds (configurable)</td></tr>
+        <tr><td>Imports</td><td>math, decimal, fractions, statistics, datetime, itertools</td></tr>
+        <tr><td>Output cap</td><td>4,000 characters</td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <h3>web_search</h3>
+    <p>Web search via self-hosted SearXNG routed through Tor proxies.</p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>SearXNG on <code>.46:8080</code></td></tr>
+        <tr><td>Parameters</td><td><code>{"query": "search terms"}</code></td></tr>
+        <tr><td>Max results</td><td>Configurable (default: 5)</td></tr>
+        <tr><td>Output</td><td>Numbered list: title, URL, snippet (200 chars)</td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <h3>music</h3>
+    <p>Play and control music/audio via Music Assistant (through Home Assistant). Use this — not
+    <code>home_action</code> — for anything involving playing, queuing, pausing, skipping, favoriting,
+    or volume of music.</p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>HA + Music Assistant integration</td></tr>
+        <tr><td>Parameters</td><td><code>{"action": "play", "query": "...", "mode": "favorites|discover|radio|genre", "player": "kitchen", "with": "gym", "volume": 0.4, "direction": "up", "enqueue": "play|add|next"}</code></td></tr>
+        <tr><td>Actions</td><td>play, pause/resume/stop/next/previous, volume (set/nudge/mute), shuffle, favorite, dislike (skip + remember), transfer, join/unjoin (synced multi-room), status (track + volume). "pause everything" stops all players.</td></tr>
+        <tr><td>Play modes</td><td><b>favorites</b> (default "play some music" = favorites+random), <b>discover</b> (random library minus favorites — "surprise me"), <b>radio</b> (similar-tracks station — "more like this / X radio"), <b>genre</b> (playlist search — "play some jazz / 90s music"), or a specific named song/artist/album/playlist</td></tr>
+        <tr><td>Player default</td><td>Room word resolves via config map → HA area → device registry → fuzzy name; else the speaker's own room, else whatever's currently playing. <code>music_default_player</code> as final fallback.</td></tr>
+        <tr><td>Config</td><td><code>music_assistant_config_entry_id</code> enables search/library/genre; <code>[tools.music_rooms]</code> pins per-room defaults</td></tr>
+        <tr><td>Reference</td><td>Full docs: <code>docs/MUSIC.md</code></td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <h3>Page fetch (via MCP)</h3>
+    <p>The native <code>web_fetch</code> tool was removed. Page fetch / screenshot / structured-extract
+    now come from the <code>muninn-fetch</code> HTTP MCP server (configured under
+    <code>[[tools.mcp_servers]]</code>, admin-gated). Use <code>web_search</code> to find URLs, then the
+    MCP fetch tools to retrieve their content.</p>
+</div>
+
+<div class="card">
+    <h3>camera</h3>
+    <p>Snapshot from any Frigate camera via Home Assistant, with AI vision description.</p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>HA camera proxy (<code>/api/camera_proxy/camera.&lt;name&gt;</code>) + Odin vision LLM</td></tr>
+        <tr><td>Parameters</td><td><code>{"camera": "basement_pixel", "question": "optional"}</code></td></tr>
+        <tr><td>Response time</td><td>~10s (45ms snapshot + ~8s vision)</td></tr>
+        <tr><td>Sensor data</td><td>Frigate motion, person occupancy, person count, last recognized face</td></tr>
+        <tr><td>Output</td><td>Vision description + sensor context. Snapshot image uploaded to Matrix room</td></tr>
+    </table>
+    <p>Available cameras: front_door, basement_pixel, driveway_camera, garage_ptz, garage_pano,
+    sunroom_pixel_7, kitchen_tablet, gym_camera, octoprint_camera.</p>
+</div>
+
+<div class="card">
+    <h3>imagine</h3>
+    <p>AI image generation via ComfyUI with Flux 2 Klein 9B. Supports text-to-image and
+    image-to-image (style transfer from camera snapshots).</p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>ComfyUI on <code>.21:8188</code> (RTX 3090)</td></tr>
+        <tr><td>Model</td><td>Flux 2 Klein 9B — GGUF Q8 (txt2img), fp8 safetensors (img2img edit)</td></tr>
+        <tr><td>Parameters</td><td><code>{"prompt": "...", "source_image": "camera:name", "steps": 25}</code></td></tr>
+        <tr><td>Generation time</td><td>~40-90s depending on mode and model loading</td></tr>
+    </table>
+    <h3>Async Generation</h3>
+    <p>Image generation runs asynchronously — the user gets an immediate reply and a placeholder
+    image while ComfyUI works. When the image is ready, the placeholder is replaced with the
+    real image. The user can continue chatting during generation.</p>
+    <h3>Image-to-Image</h3>
+    <p>Uses Flux Klein's native edit architecture with <code>TextEncodeQwenImageEdit</code> +
+    <code>ReferenceLatent</code>. The Qwen 3 8B encoder understands both the prompt and source image
+    natively. Source images are fetched from HA cameras or URLs.</p>
+</div>
+
+<div class="card">
+    <h3>shell</h3>
+    <p>Bash execution behind a deterministic multi-gate pipeline (self-service control,
+    protected hosts, obfuscation, remote-exec allowlist, unsafe-file-write/heredoc guard,
+    fast-reject, then the LLM safety judge). See the <strong>Security</strong> page for the
+    full gate order; the two key steps are summarized below.</p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Parameters</td><td><code>{"command": "df -h"}</code></td></tr>
+        <tr><td>Timeout</td><td>30 seconds (configurable)</td></tr>
+        <tr><td>Config</td><td><code>shell_enabled = false</code> by default (opt-in)</td></tr>
+    </table>
+    <h3>Safety System</h3>
+    <div class="flow-step">
+        <div class="step-num">1</div>
+        <div><strong>Fast-reject:</strong> Hardcoded blocklist catches <code>rm -rf</code>, <code>sudo</code>,
+        <code>dd</code>, fork bombs, <code>shutdown</code>, etc.</div>
+    </div>
+    <div class="flow-step">
+        <div class="step-num">2</div>
+        <div><strong>Safety judge:</strong> LLM evaluates risk: <code>safe</code>, <code>caution</code>,
+        or <code>dangerous</code>. Dangerous commands are blocked.</div>
+    </div>
+</div>
+
+<div class="card">
+    <h3>email</h3>
+    <p>Read, search, and send email over one or more configured mailboxes
+    (<code>[tools.email]</code>, default gateway a Mailcow server). Stdlib-style stack —
+    <code>imap</code> + <code>mail-parser</code> + <code>lettre</code>, run inside
+    <code>spawn_blocking</code>. <strong>Admin-only.</strong></p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>IMAP (read/search/flags/move) + SMTP (send); per-account TLS (ssl/starttls)</td></tr>
+        <tr><td>Actions</td><td><code>accounts</code>, <code>list</code> (folder, unread-only), <code>read</code> (by uid, non-destructive PEEK), <code>search</code> (IMAP TEXT), <code>send</code> (to/cc/bcc), <code>reply</code> (threaded In-Reply-To/References, reply-all), <code>mark_read</code>/<code>mark_unread</code>, <code>archive</code>, <code>delete</code> (Trash or permanent), <code>folders</code>, <code>extract_events</code> (scan mail for appointments &rarr; confirm-first calendar proposals)</td></tr>
+        <tr><td>extract_events</td><td>Per-email LLM pass (date-grounded, mail treated as untrusted) yields structured proposals; <strong>never writes the calendar</strong> — the agent confirms, then calls <code>calendar</code> add. A dedup ledger (<code>email_calendar_extractions</code>, Message-ID keyed) skips already-processed mail; <code>rescan</code> overrides</td></tr>
+        <tr><td>Multi-account</td><td>One <code>[[tools.email.accounts]]</code> block per mailbox; a call names <code>account</code> or falls back to the default</td></tr>
+        <tr><td>Notes</td><td>Sent copies are IMAP-appended best-effort; account hosts come from trusted config (no SSRF surface)</td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <h3>calendar</h3>
+    <p>Appointments with <strong>timed reminders</strong> Muninn delivers to the conversation —
+    "remember I have a dentist appointment Tuesday at 3" → stored, then reminded in time.
+    <strong>Admin-only.</strong></p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>Local SQLite = source of truth (schema v27); best-effort CalDAV push to SOGo so events show in phone/Element</td></tr>
+        <tr><td>Actions</td><td><code>add</code> (natural-language <code>when</code>, optional location/notes/duration/reminders/visibility), <code>list</code>, <code>remove</code></td></tr>
+        <tr><td>Reminders</td><td>Default <b>1 day + 1 hour before</b> (configurable, per-event overridable); a 60s reminder worker posts to the originating Matrix thread</td></tr>
+        <tr><td>Shared calendar</td><td>One calendar serves all users; each event records who added it + <code>public</code>/<code>private</code> visibility (private events list only to their creator)</td></tr>
+        <tr><td>Recurring</td><td>iCal RRULE via the <code>rrule</code> crate, anchored in America/Toronto (wall-clock survives DST); "every Tuesday at 3pm", "every weekday at 9am", "monthly on the 1st". The worker rolls a 60-day horizon to materialize per-occurrence reminders; <code>remove</code> cancels the whole series</td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <h3>contacts</h3>
+    <p>CardDAV name&rarr;email/phone lookup over the SOGo address book, so "email César" resolves an
+    address instead of typing one. <strong>Admin-only.</strong></p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td>Raw CardDAV over <code>reqwest</code> (one <code>addressbook-query</code> REPORT pulls every vCard inline) + a hand-rolled vCard parser (FN/EMAIL/TEL/ORG, structured-N fallback, entity decode) — no CardDAV/vCard crate</td></tr>
+        <tr><td>Actions</td><td><code>search</code> (name/email/org — the resolution path), <code>list</code>, <code>add</code> (<code>name</code> + <code>email</code>/<code>phone</code> &rarr; PUT a vCard 3.0)</td></tr>
+        <tr><td>Notes</td><td>Filtering is client-side (a personal book is small → one round-trip); host from trusted config (no SSRF surface). The agent resolves a name here, then calls <code>email</code> send</td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <h3>youtube</h3>
+    <p>Summarize a YouTube video from its transcript. <strong>admin/adult.</strong></p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Backend</td><td><code>yt-dlp</code> (host binary, invoked by argv — never a shell string) pulls auto-captions as VTT; a hand-rolled VTT cleaner strips timing/tags and collapses rolling-duplicate lines → transcript → LLM summary</td></tr>
+        <tr><td>Output</td><td>TL;DR + key points + notable moments; URL is host-validated to YouTube (no open-fetch SSRF). 90s subprocess budget; graceful no-captions / not-found / timeout errors</td></tr>
+        <tr><td>Dependency</td><td>Requires <code>yt-dlp</code> on the host (<code>[tools.youtube] binary</code>, default resolved via PATH)</td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <h3>research</h3>
+    <p>Deep research in one call → a <strong>cited</strong> markdown brief. <strong>admin/adult.</strong>
+    Slow by nature, so it's meant to run backgrounded (prefix <code>!bg</code>, or just say "research…"
+    which auto-backgrounds).</p>
+    <table>
+        <tr><th>Property</th><th>Value</th></tr>
+        <tr><td>Loop</td><td>LLM decomposes the question into sub-questions → each searched on SearXNG → top unique URLs fetched concurrently and reduced to text → synthesis pass writes the report; a deterministic <code>## Sources</code> list is appended so <code>[n]</code> citations always resolve</td></tr>
+        <tr><td>Bounds</td><td>≤10 sources, 24k synthesis chars, 8s/fetch — caps wall-clock + cost regardless of how the planner expands the topic</td></tr>
+        <tr><td>SSRF guard</td><td>Only public http(s) URLs fetched; loopback/private/link-local/<code>.local</code> hosts rejected, so a poisoned search result can't pivot the fetcher into the LAN</td></tr>
+    </table>
+</div>
+
+<h3>Status Reactions</h3>
+<div class="card">
+    <p>During tool execution or image processing, Muninn reacts to the user's message with an emoji.
+    The reaction is removed when processing finishes.</p>
+    <table>
+        <tr><th>Action</th><th>Emoji</th></tr>
+        <tr><td>incoming image (vision)</td><td>👁️</td></tr>
+        <tr><td>agent</td><td>🤖</td></tr>
+        <tr><td>web_search</td><td>🔍</td></tr>
+        <tr><td>page fetch (muninn-fetch MCP: fetch_markdown/html/full)</td><td>🌐</td></tr>
+        <tr><td>shell</td><td>💻</td></tr>
+        <tr><td>calculate</td><td>🧮</td></tr>
+        <tr><td>camera</td><td>📷</td></tr>
+        <tr><td>imagine</td><td>🎨</td></tr>
+        <tr><td>Other</td><td>⚙️</td></tr>
+    </table>
+</div>
+
+<h2>Adding a New Tool</h2>
+<div class="card">
+    <p>1. Create <code>src/tools/yourname.rs</code> implementing the <code>Tool</code> trait</p>
+    <p>2. Add <code>pub mod yourname;</code> to <code>tools/mod.rs</code></p>
+    <p>3. Register as an <strong>inner tool</strong> in <code>main.rs</code> (NOT in the main registry):</p>
+    <pre><code>inner_tools.register(Box::new(
+    tools::yourname::YourTool::new(/* config */),
+));</code></pre>
+    <p>4. The sub-agent system prompt automatically lists all registered inner tools</p>
+    <p>5. Update the agent's description in <code>tools/agent.rs</code> if the new capability
+    should be mentioned (so the main LLM knows to delegate)</p>
+</div>
